@@ -27,7 +27,7 @@ int main (int argc, char** argv)
         for (int pos = 0; pos < total; pos += 512)
         {
             juce::MidiBuffer m;
-            if (pos == 0) m.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 0);
+            if (pos == 0) m.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) (std::getenv ("SOJU_VEL") ? std::atoi (std::getenv ("SOJU_VEL")) : 100)), 0);
             if (pos <= on && on < pos + 512) m.addEvent (juce::MidiMessage::noteOff (1, note), on - pos);
             p.processBlock (blk, m);
             for (int s = 0; s < 512; ++s) { L.push_back (blk.getSample (0, s)); R.push_back (blk.getSample (1, s)); }

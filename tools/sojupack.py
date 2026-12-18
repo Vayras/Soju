@@ -50,6 +50,7 @@ class Zone:
     vhi: int = 127
     tune: float = 0.0
     gain: float = 1.0
+    pan: float = 0.0
     start: int = 0
     loop: tuple = None       # (start, end) frames, inclusive end
     xfade: int = 0
@@ -76,7 +77,13 @@ class SojuPack:
         self.name, self.accent, self.credit, self.motif = name, accent, credit, motif
         self.patches = []
 
-    def add_patch(self, name, category, zones, gain=1.0, velocity=None, defaults=None):
+    def add_patch(self, name, category, zones, gain=1.0, velocity=None, defaults=None, edge=18):
+        # make sure the top and bottom of the keyboard still sound: stretch the outermost zones up to `edge` semitones
+        if zones and edge:
+            lo_min = min(z.lo for z in zones); hi_max = max(z.hi for z in zones)
+            for z in zones:
+                if z.lo == lo_min: z.lo = min(z.lo, max(0, z.root - edge))
+                if z.hi == hi_max: z.hi = max(z.hi, min(127, z.root + edge))
         d, v = style_defaults(category)
         if defaults: d.update(defaults)
         self.patches.append(Patch(name, category, zones, gain, v if velocity is None else velocity, d))
@@ -93,7 +100,7 @@ class SojuPack:
             pdir = safe(p.name)
             os.makedirs(os.path.join(out, 'samples', pdir), exist_ok=True)
             for i, z in enumerate(p.zones):
-                key = (z.src, z.start) if z.data is None else None
+                key = (z.src, z.start)
                 if key and key in written:
                     rel = written[key]
                 else:
@@ -107,6 +114,7 @@ class SojuPack:
                 zj = dict(file=rel, root=int(z.root), lo=int(z.lo), hi=int(z.hi), vlo=int(z.vlo), vhi=int(z.vhi))
                 if abs(z.tune) > 1e-4: zj['tune'] = round(float(z.tune), 4)
                 if abs(z.gain - 1) > 1e-3: zj['gain'] = round(float(z.gain), 4)
+                if abs(z.pan) > 1e-3: zj['pan'] = round(float(z.pan), 3)
                 if z.start: zj['start'] = int(z.start)
                 if z.loop: zj['loop'] = [int(z.loop[0]), int(z.loop[1])]; zj['xfade'] = int(z.xfade)
                 zl.append(zj)
