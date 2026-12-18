@@ -26,6 +26,7 @@ struct Voice
     double gpos[2] { 0, 0 };   // granular mode: two overlapping grains
     int gage[2] { 0, 0 }, gnext = 0, gcount = 0;
     bool gon[2] { false, false };
+    bool keep = false;         // pitched far above its sample: keep the sample's own timing, shift only the pitch
     bool active() const { return zone != nullptr; }
 };
 
