@@ -1,0 +1,75 @@
+#pragma once
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_graphics/juce_graphics.h>
+#include <memory>
+#include <vector>
+
+namespace soju
+{
+// One key/velocity zone, already decoded to float and with its loop crossfade baked in.
+struct Zone
+{
+    juce::AudioBuffer<float> data;   // 1 or 2 channels
+    double sampleRate = 44100.0;
+    int root = 60, lo = 0, hi = 127, vlo = 0, vhi = 127;
+    float tune = 0.0f;               // semitones
+    float gain = 1.0f;               // linear
+    int loopStart = -1, loopEnd = -1; // frames, inclusive end; -1 = one-shot
+};
+
+struct PatchDefaults
+{
+    float tone = 100, attack = 0, release = 30, motion = 0, echo = 0, space = 20;
+};
+
+struct PatchInfo
+{
+    juce::String name, category;
+    int index = 0;
+};
+
+// A loaded, playable patch. Immutable once built; shared with the audio thread.
+struct Patch
+{
+    juce::String name, category;
+    float gain = 1.0f;
+    float velocity = 0.7f;          // 0 = no velocity response, 1 = full
+    PatchDefaults defaults;
+    std::vector<Zone> zones;
+
+    const Zone* findZone (int note, int vel) const noexcept
+    {
+        const Zone* best = nullptr;
+        for (auto& z : zones)
+            if (note >= z.lo && note <= z.hi && vel >= z.vlo && vel <= z.vhi)
+                return &z;
+        for (auto& z : zones) // fallback: nearest root ignoring velocity
+            if (note >= z.lo && note <= z.hi)
+                best = &z;
+        return best;
+    }
+};
+
+// Pack on disk: <Packs>/<Pack>/pack.json + samples/ + optional skin/
+struct Pack
+{
+    juce::File folder;
+    juce::String name, credit;
+    juce::Colour accent { 0xffffb35c };
+    juce::Image background;          // optional skin/bg.png (2x)
+    juce::var json;
+    std::vector<PatchInfo> patches;
+
+    static std::shared_ptr<Pack> open (const juce::File& folder);
+    std::shared_ptr<const Patch> loadPatch (int index, juce::AudioFormatManager&) const;
+    juce::StringArray categories() const;
+};
+
+juce::File defaultPacksFolder();
+std::vector<juce::File> findPacks (const juce::File& root);
+
+// Knob curves: 0..100 -> engine value
+float toneHz (float v);
+float attackSec (float v);
+float releaseSec (float v);
+} // namespace soju
