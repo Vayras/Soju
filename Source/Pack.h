@@ -14,6 +14,7 @@ struct Zone
     int root = 60, lo = 0, hi = 127, vlo = 0, vhi = 127;
     float tune = 0.0f;               // semitones
     float gain = 1.0f;               // linear
+    float pan = 0.0f;                // -1 (left) .. 1 (right)
     int loopStart = -1, loopEnd = -1; // frames, inclusive end; -1 = one-shot
 };
 
@@ -37,16 +38,25 @@ struct Patch
     PatchDefaults defaults;
     std::vector<Zone> zones;
 
-    const Zone* findZone (int note, int vel) const noexcept
+    // All zones that should sound for this note/velocity (layers and stereo pairs). Returns count (max 8).
+    int findZones (int note, int vel, const Zone** out) const noexcept
     {
-        const Zone* best = nullptr;
+        int n = 0;
         for (auto& z : zones)
-            if (note >= z.lo && note <= z.hi && vel >= z.vlo && vel <= z.vhi)
-                return &z;
-        for (auto& z : zones) // fallback: nearest root ignoring velocity
-            if (note >= z.lo && note <= z.hi)
-                best = &z;
-        return best;
+            if (note >= z.lo && note <= z.hi && vel >= z.vlo && vel <= z.vhi && n < 8)
+                out[n++] = &z;
+        if (n == 0) // velocity gap fallback: nearest velocity layer on this key
+        {
+            const Zone* best = nullptr; int bestD = 999;
+            for (auto& z : zones)
+                if (note >= z.lo && note <= z.hi)
+                {
+                    const int d = vel < z.vlo ? z.vlo - vel : vel - z.vhi;
+                    if (d < bestD) { bestD = d; best = &z; }
+                }
+            if (best) out[n++] = best;
+        }
+        return n;
     }
 };
 

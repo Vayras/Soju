@@ -13,7 +13,7 @@ struct Voice
     const Zone* zone = nullptr;
     int note = -1;
     double pos = 0, inc = 1;
-    float gain = 0;
+    float gain = 0, panL = 1, panR = 1;
     bool held = false, sustained = false;
     uint64_t age = 0;
     juce::ADSR env;

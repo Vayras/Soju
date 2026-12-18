@@ -35,12 +35,12 @@ def folder_map():
     return {re.sub(r'\s*X$', '', os.path.basename(d)).strip(): d for d in glob.glob(SRC + '/M12 *')}
 
 
-def patch_zones(files):
+def patch_zones(files, root_shift=0):
     items = []
     for f in files:
         x, sr = sf.read(f, always_2d=True, dtype='float32')
         unity, loops = read_smpl(f)
-        root = unity or name_to_midi(re.split(r'[ (]', os.path.basename(f)[:-4])[0])
+        root = (unity or name_to_midi(re.split(r'[ (]', os.path.basename(f)[:-4])[0])) + root_shift
         loop = loops[0] if loops and loops[0][1] < len(x) and loops[0][1] > loops[0][0] else None
         a, b = loop if loop else (int(0.2 * sr), min(len(x), int(1.2 * sr)))
         fine = check_pitch(x, sr, root, a)
@@ -48,7 +48,7 @@ def patch_zones(files):
     items.sort(key=lambda d: d['root'])
     med = float(np.median([d['rms'] for d in items]))
     peak = max(d['peak'] for d in items)
-    gain = min(10 ** ((-17 - med) / 20), 0.8 / peak, 2.5)
+    gain = min(10 ** ((-20 - med) / 20), 0.5 / peak, 2.5)
     zs = zones([d['root'] for d in items], 0, 127)
     out = []
     for i, (d, (r, lo, hi)) in enumerate(zip(items, zs)):
@@ -72,7 +72,8 @@ def main():
         pk.add_patch(name, cat, zs, gain=g)
     d = fm['M12 Basses 1-4']
     for nm, rx in BASSES.items():
-        zs, g = patch_zones(sorted(f for f in glob.glob(d + '/*.wav') if re.search(rx, os.path.basename(f))))
+        # these bass programs sound an octave below their labelled root (energy sits at f/2), so map them by ear
+        zs, g = patch_zones(sorted(f for f in glob.glob(d + '/*.wav') if re.search(rx, os.path.basename(f))), root_shift=-12)
         pk.add_patch(nm, 'Basses', zs, gain=g)
     print(pk.write(OUT), len(pk.patches), 'patches')
 

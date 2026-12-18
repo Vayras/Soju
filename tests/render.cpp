@@ -22,7 +22,8 @@ int main (int argc, char** argv)
     for (int a = 4; a < argc; ++a)
     {
         const int note = std::atoi (argv[a]);
-        const int on = (int) (2.0 * 44100), total = (int) (3.5 * 44100);
+        const double hold = std::getenv ("SOJU_HOLD") ? std::atof (std::getenv ("SOJU_HOLD")) : 2.0;
+        const int on = (int) (hold * 44100), total = (int) ((hold + 1.5) * 44100);
         for (int pos = 0; pos < total; pos += 512)
         {
             juce::MidiBuffer m;

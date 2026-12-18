@@ -157,33 +157,38 @@ void SojuProcessor::startVoice (int note, int vel)
 {
     if (! active)
         return;
-    const Zone* z = active->findZone (note, vel);
-    if (z == nullptr)
-        return;
-    // pick a free voice, else steal the oldest with a short fade
-    Voice* v = nullptr;
-    for (auto& c : voices) if (! c.active()) { v = &c; break; }
-    if (v == nullptr)
-    {
-        v = &voices[0];
-        for (auto& c : voices) if (c.age < v->age) v = &c;
-    }
-    v->zone = z;
-    v->note = note;
-    v->pos = 0;
+    const Zone* zs[8];
+    const int nz = active->findZones (note, vel, zs);
     const float vt = active->velocity;
     const float vg = (1.0f - vt) + vt * std::pow (vel / 127.0f, 1.6f);
-    v->gain = vg * z->gain * active->gain;
-    v->held = true; v->sustained = false;
-    v->age = ++ageCounter;
-    v->stealFade = 1.0f; v->stealStep = 0.0f;
-    juce::ADSR::Parameters ap;
-    ap.attack = attackSec (*pAttack);
-    ap.decay = 1.0f; ap.sustain = 1.0f;
-    ap.release = releaseSec (*pRelease);
-    v->env.setParameters (ap);
-    v->env.reset();
-    v->env.noteOn();
+    for (int k = 0; k < nz; ++k)
+    {
+        const Zone* z = zs[k];
+        // pick a free voice, else steal the oldest
+        Voice* v = nullptr;
+        for (auto& c : voices) if (! c.active()) { v = &c; break; }
+        if (v == nullptr)
+        {
+            v = &voices[0];
+            for (auto& c : voices) if (c.age < v->age) v = &c;
+        }
+        v->zone = z;
+        v->note = note;
+        v->pos = 0;
+        v->gain = vg * z->gain * active->gain;
+        v->panL = z->pan > 0 ? 1.0f - z->pan : 1.0f;
+        v->panR = z->pan < 0 ? 1.0f + z->pan : 1.0f;
+        v->held = true; v->sustained = false;
+        v->age = ++ageCounter;
+        v->stealFade = 1.0f; v->stealStep = 0.0f;
+        juce::ADSR::Parameters ap;
+        ap.attack = attackSec (*pAttack);
+        ap.decay = 1.0f; ap.sustain = 1.0f;
+        ap.release = releaseSec (*pRelease);
+        v->env.setParameters (ap);
+        v->env.reset();
+        v->env.noteOn();
+    }
 }
 
 void SojuProcessor::stopNote (int note)
@@ -245,8 +250,8 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
                 l = hermite (at (c0, i - 1), at (c0, i), at (c0, i + 1), at (c0, i + 2), t);
                 r = hermite (at (c1, i - 1), at (c1, i), at (c1, i + 1), at (c1, i + 2), t);
             }
-            L[s] += l * e;
-            R[s] += r * e;
+            L[s] += l * e * v.panL;
+            R[s] += r * e * v.panR;
             v.pos += v.inc;
             if (loop) { while (v.pos > le + 1) v.pos -= ll; }
             else if (v.pos >= len) { v.zone = nullptr; break; }

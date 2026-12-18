@@ -135,6 +135,7 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
             z.vhi = (int) zj.getProperty ("vhi", 127);
             z.tune = (float) (double) zj.getProperty ("tune", 0.0);
             z.gain = (float) (double) zj.getProperty ("gain", 1.0);
+            z.pan = juce::jlimit (-1.0f, 1.0f, (float) (double) zj.getProperty ("pan", 0.0));
             if (ls >= start && le > ls)
             {
                 z.loopStart = ls - start;
