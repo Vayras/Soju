@@ -398,7 +398,7 @@ def groove_kits(src, fix=None, skip=None):
     for di, disc in enumerate(src.discs):
         for part in disc.img.parts:
             for vol in part['volumes']:
-                m = re.match(r'\s*(\d{2,3})\s+(.+?)\s*$', vol['name'])
+                m = re.match(r'\s*(\d{2,3})[\s-]+(.+?)\s*$', vol['name'])
                 if not m: continue
                 bpm, raw = int(m.group(1)), ' '.join(m.group(2).split())
                 if (bpm, raw) in seen or (skip and re.search(skip, raw)): continue
