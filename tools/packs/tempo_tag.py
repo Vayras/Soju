@@ -24,7 +24,7 @@ def hint_range(*texts):
             if 40 <= a < b <= 400: return a * 0.97, b * 1.03
         for m in re.finditer(r'(?<![\d.])(\d{2,3})(?![\d.])', t):
             v = int(m.group(1))
-            if 60 <= v <= 200: return v * 0.97, v * 1.03
+            if 45 <= v <= 200: return v * 0.97, v * 1.03
     return None
 
 

@@ -2,7 +2,7 @@
 
 A pack spec names the programs to keep (by their Akai name), what to call them, their category and any default
 knob settings. Kits gather one-shot programs/samples onto single keys, played without pitch change."""
-import os, re, sys
+import math, os, re, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -89,6 +89,10 @@ def build(spec):
             zones = src.zones(p['prog'])
         if not zones:
             print('  (empty)', p['name']); continue
+        if spec.get('srfix') and not p.get('oneshot'):
+            srfix(zones)
+        if spec.get('retune') and not p.get('oneshot'):
+            retune(zones)
         if 'root' in p:   # curator's ear/spectrum decision for single-sample patches
             for z in zones: z.root, z.tune = p['root'], p.get('tune', 0.0)
             p = dict(p, autoroot=True)
@@ -311,3 +315,41 @@ def relative_octaves(zones, report=False, margin=0.1):
             if ck != mode:
                 z.root += ck - mode; fixes += 1
     return fixes
+
+
+def srfix(zones, real=48000.0):
+    """Some discs mix 48 kHz recordings into headers that say 44.1 kHz: those zones measure ~147 cents flat.
+    Fix them one by one (pitch measured against the zone's own root and tune)."""
+    from analysis import free_pitch
+    shift = 1200 * math.log2(real / 44100.0)
+    n = 0; hit = miss = 0; unsure = []
+    for z in zones:
+        if z.fixed or abs(z.sr - 44100) > 1: continue
+        m, sd, nf = free_pitch(z.data.mean(axis=1), z.sr)
+        if m is None or sd > 25: unsure.append(z); continue
+        off = (m - z.root + z.tune) * 100
+        off -= round(off / 1200) * 1200
+        if abs(off + shift) < 35:
+            z.sr = int(real); n += 1; hit += 1
+        elif abs(off) < 35:
+            miss += 1
+        else:
+            unsure.append(z)
+    if hit >= 3 and hit >= 3 * miss:      # the patch is a 48k recording: fix the zones we couldn't measure too
+        for z in unsure: z.sr = int(real); n += 1
+    return n
+
+
+def retune(zones, lo=20, hi=260):
+    """Tune each pitched zone by measurement when it is clearly off (lo..hi cents, ignoring octaves)."""
+    from analysis import free_pitch
+    n = 0
+    for z in zones:
+        if z.fixed: continue
+        m, sd, nf = free_pitch(z.data.mean(axis=1), z.sr)
+        if m is None or sd > 20 or nf < 3: continue
+        off = (m - z.root + z.tune) * 100 * (44100.0 / 44100.0)
+        off -= round(off / 1200) * 1200
+        if lo <= abs(off) <= hi:
+            z.tune -= off / 100.0; n += 1
+    return n
