@@ -77,6 +77,12 @@ void Panel::timerCallback()
 {
     auto nm = proc.currentPatchName() + (proc.isLoading() ? "*" : "");
     if (nm != shownName) { shownName = nm; refresh(); }
+    const float t = proc.tempoFromHost() ? proc.tempo() : 0.0f;
+    if (t != shownTempo || proc.syncOn() != shownSync || proc.patchHasLoops() != shownLoops)
+    {
+        shownTempo = t; shownSync = proc.syncOn(); shownLoops = proc.patchHasLoops();
+        repaint (syncArea.expanded (4));
+    }
 }
 
 void Panel::resized()
@@ -189,7 +195,22 @@ void Panel::paint (juce::Graphics& g)
     g.setColour (juce::Colours::white.withAlpha (0.06f)); g.fillRect (0, H - 30, W, 1);
     g.setFont (juce::FontOptions (9.5f));
     g.setColour (juce::Colours::white.withAlpha (0.35f));
-    g.drawFittedText (pk ? pk->credit : juce::String ("soju looks for packs in Music/soju/Packs"), 20, H - 28, W - 40, 26, juce::Justification::centredLeft, 1);
+    g.drawFittedText (pk ? pk->credit : juce::String ("soju looks for packs in Music/soju/Packs"), 20, H - 28, W - 170, 26, juce::Justification::centredLeft, 1);
+    // tempo sync: loops follow the host tempo and lock to its bar
+    {
+        const bool on = proc.syncOn();
+        const bool loops = proc.patchHasLoops();
+        auto a = syncArea.toFloat();
+        g.setColour (juce::Colours::white.withAlpha (hoverSync ? 0.10f : 0.05f));
+        g.fillRoundedRectangle (a, 5);
+        g.setColour ((on ? accent : juce::Colours::white).withAlpha (on ? (loops ? 1.0f : 0.55f) : 0.35f));
+        g.fillEllipse (a.getX() + 8, a.getCentreY() - 3, 6, 6);
+        g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
+        juce::String t = on ? "SYNC  " : "SYNC OFF  ";
+        t << (proc.tempoFromHost() ? juce::String (proc.tempo(), 1) + " BPM" : juce::String ("no host tempo"));
+        g.setColour (juce::Colours::white.withAlpha (on ? 0.8f : 0.4f));
+        g.drawText (t, syncArea.withTrimmedLeft (20), juce::Justification::centredLeft);
+    }
 }
 
 void Panel::mouseMove (const juce::MouseEvent& e)
@@ -197,8 +218,8 @@ void Panel::mouseMove (const juce::MouseEvent& e)
     auto p = e.getEventRelativeTo (this).getPosition();
     int hk = -1;
     for (int i = 0; i < 6; ++i) if (knobs[(size_t) i].getBounds().contains (p)) hk = i;
-    const bool hn = nameArea.contains (p), hp = packArea.contains (p);
-    if (hk != hoverKnob || hn != hoverName || hp != hoverPack) { hoverKnob = hk; hoverName = hn; hoverPack = hp; repaint(); }
+    const bool hn = nameArea.contains (p), hp = packArea.contains (p), hs = syncArea.contains (p);
+    if (hk != hoverKnob || hn != hoverName || hp != hoverPack || hs != hoverSync) { hoverKnob = hk; hoverName = hn; hoverPack = hp; hoverSync = hs; repaint(); }
 }
 
 void Panel::mouseUp (const juce::MouseEvent& e)
@@ -209,6 +230,7 @@ void Panel::mouseUp (const juce::MouseEvent& e)
     else if (nextArea.contains (p)) proc.stepPatch (1);
     else if (nameArea.contains (p)) showPatchMenu();
     else if (packArea.contains (p)) showPackMenu();
+    else if (syncArea.contains (p)) { proc.toggleSync(); repaint(); }
 }
 
 void Panel::showPatchMenu()

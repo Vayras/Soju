@@ -35,9 +35,11 @@ private:
     KnobLook look;
     std::array<juce::Slider, 6> knobs;
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> attachments;
-    juce::Rectangle<int> packArea { 92, 14, 190, 34 }, nameArea { 300, 8, 360, 46 }, prevArea { 668, 14, 34, 34 }, nextArea { 706, 14, 34, 34 };
+    juce::Rectangle<int> packArea { 92, 14, 190, 34 }, nameArea { 300, 8, 360, 46 }, prevArea { 668, 14, 34, 34 }, nextArea { 706, 14, 34, 34 },
+                           syncArea { 662, 244, 132, 22 };
     int hoverKnob = -1, dragKnob = -1;
-    bool hoverName = false, hoverPack = false;
+    bool hoverName = false, hoverPack = false, hoverSync = false;
+    float shownTempo = 0; bool shownSync = true, shownLoops = false;
     juce::String shownName;
 };
 

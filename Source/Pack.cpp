@@ -142,6 +142,14 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
             z.pan = juce::jlimit (-1.0f, 1.0f, (float) (double) zj.getProperty ("pan", 0.0));
             z.group = (int) zj.getProperty ("group", 0);
             z.fixed = (bool) zj.getProperty ("fixed", false);
+            z.bpm = (float) (double) zj.getProperty ("bpm", 0.0);
+            z.beats = (float) (double) zj.getProperty ("beats", 0.0);
+            if (auto* sl = zj.getProperty ("slices", {}).getArray())
+                for (auto& v : *sl)
+                {
+                    const int f = (int) v - start;
+                    if (f >= 0 && f < len && (z.slices.empty() || f > z.slices.back())) z.slices.push_back (f);
+                }
             if (sliced || start > 0)
             {
                 // short fades so slices cut from the middle of a recording never click
@@ -160,6 +168,7 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
                 z.loopEnd = le - start;
                 bakeCrossfade (z.data, z.loopStart, z.loopEnd, (int) zj.getProperty ("xfade", 0));
             }
+            if (z.bpm > 0 && z.beats > 0) patch->hasLoops = true;
             patch->zones.push_back (std::move (z));
         }
     }

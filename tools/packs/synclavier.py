@@ -63,7 +63,10 @@ class Disc:
             d = {}
             for kind, name, st, sz in vol['items']:
                 if kind == 's':
-                    s = self.img.sample(part['name'], st, sz)
+                    try:
+                        s = self.img.sample(part['name'], st, sz)
+                    except Exception:
+                        continue
                     d[s['name']] = s
             self.cache[key] = d
         return self.cache[key]

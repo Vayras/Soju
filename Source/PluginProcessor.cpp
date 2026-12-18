@@ -18,6 +18,7 @@ APVTS::ParameterLayout SojuProcessor::layout()
            pct ("motion", "Motion", 0), pct ("echo", "Echo", 0), pct ("space", "Space", 20));
     l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "volume", 1 }, "Volume",
                                                         juce::NormalisableRange<float> (-24.0f, 6.0f, 0.01f), 0.0f));
+    l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "sync", 1 }, "Tempo Sync", true));
     return l;
 }
 
@@ -33,6 +34,7 @@ SojuProcessor::SojuProcessor()
     pEcho = params.getRawParameterValue ("echo");
     pSpace = params.getRawParameterValue ("space");
     pVolume = params.getRawParameterValue ("volume");
+    pSync = params.getRawParameterValue ("sync");
     rescanPacks();
     if (! packs.empty())
         selectPack (0, 0, true);
@@ -153,7 +155,7 @@ void SojuProcessor::prepareToPlay (double sampleRate, int block)
     for (auto& v : voices) { v.env.setSampleRate (sampleRate); v.zone = nullptr; }
 }
 
-void SojuProcessor::startVoice (int note, int vel)
+void SojuProcessor::startVoice (int note, int vel, int sampleOffset)
 {
     if (! active)
         return;
@@ -185,6 +187,16 @@ void SojuProcessor::startVoice (int note, int vel)
         v->held = true; v->sustained = false;
         v->age = ++ageCounter;
         v->stealFade = 1.0f; v->stealStep = 0.0f;
+        // tempo sync: with the host running, a loop joins in at the point of the bar the song is at
+        v->vt = 0; v->slice = -1; v->xf = 0; v->gate = 1; v->gon[0] = v->gon[1] = false; v->gcount = 0; v->gnext = 0;
+        if (z->bpm > 0 && z->beats > 0 && syncOn() && hostPlaying)
+        {
+            const double ppq = blockPpq + sampleOffset / sr * hostBpm.load() / 60.0;
+            const double into = std::fmod (std::max (0.0, ppq), (double) z->beats);
+            const double frames = z->data.getNumSamples();
+            const double end = (z->loopEnd > 0 ? z->loopEnd + 1 : frames);
+            v->vt = juce::jlimit (0.0, end - 1, into / z->beats * end);
+        }
         juce::ADSR::Parameters ap;
         ap.attack = attackSec (*pAttack);
         ap.decay = 1.0f; ap.sustain = 1.0f;
@@ -223,6 +235,8 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
     auto* L = out.getWritePointer (0, start);
     auto* R = out.getWritePointer (1, start);
     const float relS = releaseSec (*pRelease);
+    const bool sync = syncOn() && hostKnown;
+    const float host = hostBpm.load();
     for (auto& v : voices)
     {
         if (! v.active()) continue;
@@ -240,12 +254,10 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
             if (loop && i > le) i = ls + (i - ls) % ll;
             return i < len ? d[i] : 0.0f;
         };
-        for (int s = 0; s < num; ++s)
+        auto read = [&] (double p, float& l, float& r)
         {
-            const int i = (int) v.pos;
-            const float t = (float) (v.pos - i);
-            const float e = v.env.getNextSample() * v.gain * v.stealFade;
-            float l, r;
+            const int i = (int) p;
+            const float t = (float) (p - i);
             if (i >= 1 && i + 2 < len && ! (loop && i + 2 > le))
             {
                 l = hermite (c0[i - 1], c0[i], c0[i + 1], c0[i + 2], t);
@@ -256,18 +268,112 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
                 l = hermite (at (c0, i - 1), at (c0, i), at (c0, i + 1), at (c0, i + 2), t);
                 r = hermite (at (c1, i - 1), at (c1, i), at (c1, i + 1), at (c1, i + 2), t);
             }
+        };
+
+        const bool stretch = sync && z.bpm > 0 && z.beats > 0 && host > 20.0f;
+        if (! stretch)
+        {
+            for (int s = 0; s < num; ++s)
+            {
+                const float e = v.env.getNextSample() * v.gain * v.stealFade;
+                float l, r;
+                read (v.pos, l, r);
+                L[s] += l * e * v.panL;
+                R[s] += r * e * v.panR;
+                v.pos += v.inc;
+                if (v.stealStep > 0.0f)
+                {
+                    v.stealFade -= v.stealStep;
+                    if (v.stealFade <= 0.0f) { v.zone = nullptr; break; }
+                }
+                if (loop) { while (v.pos > le + 1) v.pos -= ll; }
+                else if (v.pos >= len) { v.zone = nullptr; break; }
+                if (! v.env.isActive()) { v.zone = nullptr; break; }
+            }
+            continue;
+        }
+
+        // ---- tempo-synced playback: the recording's timeline (vt) runs at host/original tempo, while the sound
+        // itself plays at its own pitch. Sliced zones re-trigger each hit on time (drums keep their attack);
+        // the rest use two overlapping 60 ms grains.
+        const double tempoInc = (double) host / z.bpm * z.sampleRate / sr;
+        const double end = loop ? (double) le + 1 : (double) len;
+        const double wrapTo = loop ? (double) ls : -1.0;
+        const int ns = (int) z.slices.size();
+        const int xfN = juce::jmax (16, (int) (0.003 * sr));
+        const int G = juce::jmax (256, (int) (0.06 * sr)), H = G / 2;
+        const double fadeSrc = 0.004 * z.sampleRate;
+        bool ended = false;
+        for (int s = 0; s < num && ! ended; ++s)
+        {
+            const float e = v.env.getNextSample() * v.gain * v.stealFade;
+            float l = 0, r = 0;
+            if (ns > 0)
+            {
+                int k = (v.slice >= 0 && v.slice < ns && z.slices[(size_t) v.slice] <= v.vt) ? v.slice : -1;
+                if (v.slice == -3) k = -1;
+                while (k + 1 < ns && z.slices[(size_t) k + 1] <= v.vt) ++k;
+                if (k < 0) k = 0;
+                if (k != v.slice)
+                {
+                    const bool fresh = v.slice == -1;          // note just started (maybe mid-bar)
+                    if (v.slice >= 0 || v.slice == -3) { v.prevPos = v.pos; v.xf = 1.0f; }
+                    v.slice = k;
+                    v.pos = fresh ? v.vt : (double) z.slices[(size_t) k];
+                    v.gate = 1.0f;
+                }
+                const double nextStart = k + 1 < ns ? (double) z.slices[(size_t) k + 1] : end;
+                read (v.pos, l, r);
+                if (v.pos > nextStart - fadeSrc) v.gate = (float) juce::jmax (0.0, (nextStart - v.pos) / fadeSrc);
+                l *= v.gate; r *= v.gate;
+                if (v.xf > 0.0f)
+                {
+                    float pl, pr;
+                    read (v.prevPos, pl, pr);
+                    l = l * (1.0f - v.xf) + pl * v.xf;
+                    r = r * (1.0f - v.xf) + pr * v.xf;
+                    v.prevPos += v.inc;
+                    v.xf -= 1.0f / (float) xfN;
+                }
+                v.pos += v.inc;
+            }
+            else
+            {
+                if (v.gcount <= 0)
+                {
+                    v.gpos[v.gnext] = v.vt; v.gage[v.gnext] = 0; v.gon[v.gnext] = true;
+                    v.gnext ^= 1; v.gcount = H;
+                }
+                --v.gcount;
+                for (int g = 0; g < 2; ++g)
+                {
+                    if (! v.gon[g]) continue;
+                    const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) v.gage[g] / (float) G);
+                    float gl, gr;
+                    double gp = v.gpos[g];
+                    if (wrapTo >= 0) { while (gp >= end) gp -= end - wrapTo; }
+                    read (gp, gl, gr);
+                    l += gl * w; r += gr * w;
+                    v.gpos[g] += v.inc;
+                    if (++v.gage[g] >= G) v.gon[g] = false;
+                }
+            }
             L[s] += l * e * v.panL;
             R[s] += r * e * v.panR;
-            v.pos += v.inc;
+            v.vt += tempoInc;
+            if (v.vt >= end)
+            {
+                if (wrapTo >= 0) { v.vt = wrapTo + std::fmod (v.vt - end, end - wrapTo); v.slice = -3; }
+                else ended = true;   // one-shot: let the last slice / grains finish below
+            }
             if (v.stealStep > 0.0f)
             {
                 v.stealFade -= v.stealStep;
                 if (v.stealFade <= 0.0f) { v.zone = nullptr; break; }
             }
-            if (loop) { while (v.pos > le + 1) v.pos -= ll; }
-            else if (v.pos >= len) { v.zone = nullptr; break; }
             if (! v.env.isActive()) { v.zone = nullptr; break; }
         }
+        if (ended && v.zone != nullptr) { v.zone = nullptr; }
     }
 }
 
@@ -285,14 +391,22 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             retired = std::move (active);
             active = std::move (pending);
             hasPending = false;
+            loopsInPatch = active && active->hasLoops;
             for (auto& v : voices) v.zone = nullptr;
             notifyLoaded = true;
         }
     }
-    if (auto* ph = getPlayHead())
-        if (auto pos = ph->getPosition())
-            if (auto bpm = pos->getBpm())
-                hostBpm = (float) *bpm;
+    {
+        bool known = false, playing = false;
+        if (auto* ph = getPlayHead())
+            if (auto pos = ph->getPosition())
+            {
+                if (auto bpm = pos->getBpm()) { hostBpm = (float) *bpm; known = true; }
+                playing = pos->getIsPlaying();
+                if (auto ppq = pos->getPpqPosition()) blockPpq = *ppq; else playing = false;
+            }
+        hostKnown = known; hostPlaying = playing;
+    }
 
     int done = 0;
     for (const auto m : midi)
@@ -300,7 +414,7 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         const auto msg = m.getMessage();
         const int at = juce::jlimit (0, n, m.samplePosition);
         if (at > done) { renderVoices (buffer, done, at - done); done = at; }
-        if (msg.isNoteOn()) startVoice (msg.getNoteNumber(), msg.getVelocity());
+        if (msg.isNoteOn()) startVoice (msg.getNoteNumber(), msg.getVelocity(), at);
         else if (msg.isNoteOff()) stopNote (msg.getNoteNumber());
         else if (msg.isSustainPedalOn()) sustainPedal = true;
         else if (msg.isSustainPedalOff())

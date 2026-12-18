@@ -3,6 +3,15 @@
 #include "../Source/PluginProcessor.h"
 #include <juce_events/juce_events.h>
 
+struct FakeHead : juce::AudioPlayHead
+{
+    double bpm = 120, ppq = 0; bool playing = true;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo p; p.setBpm (bpm); p.setPpqPosition (ppq); p.setIsPlaying (playing); return p;
+    }
+};
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -17,6 +26,9 @@ int main (int argc, char** argv)
     }
     std::printf ("patch: %s\n", p.currentPatchName().toRawUTF8());
     p.prepareToPlay (44100.0, 512);
+    FakeHead head;
+    const bool useHead = std::getenv ("SOJU_BPM") != nullptr;
+    if (useHead) { head.bpm = std::atof (std::getenv ("SOJU_BPM")); p.setPlayHead (&head); }
     juce::AudioBuffer<float> blk (2, 512), all (2, 0);
     std::vector<float> L, R;
     for (int a = 4; a < argc; ++a)
@@ -30,6 +42,7 @@ int main (int argc, char** argv)
             if (pos == 0) m.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) (std::getenv ("SOJU_VEL") ? std::atoi (std::getenv ("SOJU_VEL")) : 100)), 0);
             if (pos <= on && on < pos + 512) m.addEvent (juce::MidiMessage::noteOff (1, note), on - pos);
             p.processBlock (blk, m);
+            head.ppq += 512.0 / 44100.0 * head.bpm / 60.0;
             for (int s = 0; s < 512; ++s) { L.push_back (blk.getSample (0, s)); R.push_back (blk.getSample (1, s)); }
         }
     }

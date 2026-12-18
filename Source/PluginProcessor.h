@@ -18,6 +18,14 @@ struct Voice
     uint64_t age = 0;
     juce::ADSR env;
     float stealFade = 1.0f, stealStep = 0.0f;
+    // tempo sync
+    double vt = 0;             // position on the recording's own timeline (frames), advances with the host tempo
+    int slice = -1;            // slice mode: current slice
+    double prevPos = 0;        // slice mode: tail of the previous slice, faded out
+    float xf = 0, gate = 1;
+    double gpos[2] { 0, 0 };   // granular mode: two overlapping grains
+    int gage[2] { 0, 0 }, gnext = 0, gcount = 0;
+    bool gon[2] { false, false };
     bool active() const { return zone != nullptr; }
 };
 
@@ -63,7 +71,7 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
     void timerCallback() override;
-    void startVoice (int note, int vel);
+    void startVoice (int note, int vel, int sampleOffset = 0);
     void stopNote (int note);
     void renderVoices (juce::AudioBuffer<float>&, int start, int num);
     void updateFx();
@@ -78,6 +86,9 @@ private:
     juce::SpinLock swapLock;
     std::atomic<bool> hasPending { false }, loading { false }, notifyLoaded { false }, applyDefaultsOnLoad { false };
     std::atomic<float> hostBpm { 120.0f };
+    std::atomic<bool> hostKnown { false };
+    bool hostPlaying = false;
+    double blockPpq = 0;
     juce::ThreadPool loader { 1 };
 
     std::array<Voice, 32> voices;
@@ -98,6 +109,15 @@ private:
 
     std::atomic<float>* pTone; std::atomic<float>* pAttack; std::atomic<float>* pRelease;
     std::atomic<float>* pMotion; std::atomic<float>* pEcho; std::atomic<float>* pSpace; std::atomic<float>* pVolume;
+    std::atomic<float>* pSync;
+public:
+    bool syncOn() const { return pSync->load() > 0.5f; }
+    float tempo() const { return hostBpm.load(); }
+    bool tempoFromHost() const { return hostKnown; }
+    void toggleSync() { if (auto* p = params.getParameter ("sync")) p->setValueNotifyingHost (syncOn() ? 0.0f : 1.0f); }
+    bool patchHasLoops() const { return loopsInPatch.load(); }
+private:
+    std::atomic<bool> loopsInPatch { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SojuProcessor)
 };
