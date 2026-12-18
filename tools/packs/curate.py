@@ -378,6 +378,18 @@ def groove_bands(kits, bands, first=36, name_keys=False):
     return out
 
 
+def auto_bands(kits, per=56):
+    """Split tempo-sorted kits into bands of about `per` loops (estimated from each kit's program count)."""
+    bands, cur, n = [], [], 0
+    for k in kits:
+        c = len(k[2])
+        if cur and n + c > per and cur[-1][0] != k[0]:
+            bands.append((cur[0][0], cur[-1][0])); cur, n = [], 0
+        cur.append(k); n += c
+    if cur: bands.append((cur[0][0], cur[-1][0]))
+    return bands
+
+
 def groove_kits(src, fix=None, skip=None):
     """Spectrasonics groove discs: one volume per kit, named '<bpm> <NAME>'. Returns [(bpm, name, [programs])] with the
     single-loop programs first and the key-mapped kit programs after (their extra loops land on the following keys)."""

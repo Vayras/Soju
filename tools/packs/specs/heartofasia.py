@@ -68,6 +68,25 @@ if any(i.endswith('asia2.iso') for i in ISOS):
     patches += [dict(prog=p, name=n, cat='Ensembles' if any(w in n for w in ('Orchestra', 'Ensemble', 'Drum', 'Wayang', 'Cymbal', 'Hits'))
                      else 'Phrases', fixed='keep', defaults=P()) for p, n in PHRASES2]
 
+# disc 3: the erhu, and the voices
+VOICES = [('CANTON MENU1', 'Cantonese Diva I'), ('CANTON MENU2', 'Cantonese Diva II'), ('CANTON MENU3', 'Cantonese Diva III'),
+          ('THAI F.MENU', 'Thai Diva'), ('ALAAP F.MENU', 'Alaap Female'), ('ALAAP M.MENU', 'Alaap Male'),
+          ('HINDI F.MENU', 'Hindi Female'), ('KANADA MENU', 'Kanada Female'), ('SANS F.MENU1', 'Sanskrit Female I'),
+          ('SANS F.MENU2', 'Sanskrit Female II'), ('SANS M.MENU', 'Sanskrit Male'), ('INDO MENU 1', 'Indonesian Male I'),
+          ('INDO MENU 2', 'Indonesian Male II'), ('MALAY MENU 1', 'Malay Male I'), ('MALAY MENU 2', 'Malay Male II'),
+          ('MALAY MENU 3', 'Malay Male III'), ('TBT F.MENU 1', 'Tibetan Girl I'), ('TBT F.MENU 2', 'Tibetan Girl II'),
+          ('TIBET M.MENU', 'Tibetan Man'), ('TIBET F.MENU', 'Tibetan Woman'), ('DHARMA MENU', 'Tibetan Dharma'),
+          ('WILDTBT MENU', 'Wild Tibet'), ('CHINESE GUY', 'Chinese Man'), ('DAOPOET MENU', 'Dao Poet'),
+          ('MALAY FEMALE', 'Malay Woman'), ('MALAY M.MENU', 'Malay Man'), ('INDIGRP MENU', 'Indian Group'),
+          ('INDOGRP MENU', 'Indonesian Group')]
+if any(i.endswith('asia3.iso') for i in ISOS):
+    patches += [dict(prog='ERHU VLN A-V', name='Erhu', cat='Bowed', defaults=W(a=0.04, r=0.7), octfix=False, shift=0)]
+    patches += [dict(prog=p, name=n, cat='Bowed', fixed='keep', defaults=P()) for p, n in
+                (('ERHU MENU 1', 'Erhu Phrases I'), ('ERHU MENU 2', 'Erhu Phrases II'), ('ERHU FX MENU', 'Erhu FX'),
+                 ('WOOLBOW MENU', 'Wool Bow'))]
+    patches += [dict(prog=p, name=n, cat='Voices', fixed='keep', defaults=P(space=30)) for p, n in VOICES]
+    patches += [dict(prog='ATMOS MENU', name='Asian Atmospheres', cat='Atmospheres', fixed='keep', defaults=P(r=2.0, space=34))]
+
 SPEC = dict(isos=ISOS, name='Heart of Asia', accent='#C8102E', motif='rings', srfix=True, retune=True,
             credit='Spectrasonics Heart of Asia (1997), Akai CD-ROMs (archive.org/details/SPEC-AKAICDS)', patches=patches)
 
