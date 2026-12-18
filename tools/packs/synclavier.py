@@ -27,6 +27,10 @@ def s8(x):
 
 def category(name):
     n = name.upper()
+    if GUITAR.search(n) and not KEYS.search(n):
+        for cat, rx in [('Acoustic', r'NYLON|STEEL|AC GTR|12 STRING|BANJO'), ('Electric Clean', r'CLN|STRT|STRAT|C ST'),
+                        ('Electric Muted', r'MUTE|D MUTE'), ('Distorted', r'DIST|PWR'), ('Other', r'.')]:
+            if re.search(cat and rx, n): return cat
     rules = [('Pianos', r'CONCERT|PIANO HARP|PIANOTEK|WAVE PIANO'), ('Electric Pianos', r'RHODES|WURLITZER|E PNO|EPNO|ELECTRIC PNO|DIGITAL EP|GLASS RHDS'),
              ('Harpsichords', r'HARPSI'), ('Clavs', r'CLAV'), ('Organs', r'ORGAN|ORGN|ORG'),
              ('Basses', r'BASS|BSS'), ('Voices', r'AAH|AHH|CHOIR|BOIZ|VOCAL'), ('Sequences', r'SEQ|KITCHEN'),
@@ -49,8 +53,8 @@ def nice(name):
 
 
 class Disc:
-    def __init__(self):
-        self.img = Image(ISO, LOG)
+    def __init__(self, iso=None, log=None, img=None):
+        self.img = img if img is not None else Image(iso or ISO, log or LOG)
         self.cache = {}
 
     def volume_samples(self, part, vol):
@@ -74,11 +78,19 @@ def program_zones(disc, part, vol, prog):
         lo, hi = k[3], k[4]
         kgt = i16(k[5:7])
         slots = []
-        for o in (34, 58, 82, 106):
+        for zi, o in enumerate((34, 58, 82, 106)):
             nm = dec(k[o:o + 12])
             if not nm or nm not in smp:
                 continue
-            slots.append(dict(name=nm, vlo=k[o + 12], vhi=k[o + 13], tune=i16(k[o + 14:o + 16]), loud=s8(k[o + 16]), pan=s8(k[o + 18])))
+            cp = len(k) > 135 and k[132 + zi] == 1   # 'constant pitch': zone ignores the keyboard
+            slots.append(dict(name=nm, vlo=k[o + 12], vhi=k[o + 13], tune=i16(k[o + 14:o + 16]), loud=s8(k[o + 16]), pan=s8(k[o + 18]), cp=cp))
+        # S3000 stereo convention: 'NAME      -L' plays together with 'NAME      -R'
+        for sl in list(slots):
+            if sl['name'].endswith('-L'):
+                rn = sl['name'][:-2] + '-R'
+                if rn in smp and not any(o['name'] == rn for o in slots):
+                    slots.append(dict(sl, name=rn, pan=50))
+                    sl['pan'] = -50
         # merge hard-panned L/R pairs on the same velocity range into one stereo zone
         used = set()
         for i, a in enumerate(slots):
@@ -144,6 +156,7 @@ def build_patch(disc, part, vol, progs):
         zones.append(Zone(src=src, data=data, sr=a['sr'] or 44100, root=int(a['root']), lo=int(r['lo']), hi=int(min(127, r['hi'])),
                           vlo=int(r['slot']['vlo']), vhi=int(r['slot']['vhi']), tune=tune, gain=gain, loop=loop,
                           xfade=0))
+        zones[-1].fixed = bool(r['slot'].get('cp'))
         if loop:  # a few ms of crossfade smooths any loop point that is not quite seamless
             zones[-1].xfade = int(min(0.008 * (a['sr'] or 44100), 0.1 * (loop[1] - loop[0]), loop[0]))
         zones[-1].pan = pan
@@ -168,7 +181,7 @@ def octave_vote(zones):
         if len(mono) < int(0.3 * z.sr): continue
         m, ap = detect_pitch(mono, z.sr, z.root, start=0.12, dur=0.35)
         if m is None or ap > 0.1: continue
-        votes.append(round((m - z.root - z.tune) / 12))
+        votes.append(round((m - z.root + z.tune) / 12))
     if votes and (len(votes) >= 2 or len(zones) == 1):
         top = max(set(votes), key=votes.count)
         if top != 0 and votes.count(top) / len(votes) >= 0.75:
@@ -182,7 +195,7 @@ def pitch_report(name, zones):
         mono = z.data.mean(axis=1)
         m, ap = detect_pitch(mono, z.sr, z.root, start=0.15, dur=0.4)
         if m is None or ap > 0.1: continue
-        c = (m - z.root - z.tune) * 100
+        c = (m - z.root + z.tune) * 100
         f = c - round(c / 1200) * 1200
         if abs(f) > 25 or abs(round(c / 1200)) >= 1: bad.append((z.root, round(c)))
     return bad
@@ -201,7 +214,8 @@ def families(vol):
 def main(which):
     disc = Disc()
     packs = {'keys': SojuPack('Synclavier Keys', '#5CE1D6', CREDIT, motif='keys'),
-             'synths': SojuPack('Synclavier Synths', '#B79CFF', CREDIT, motif='rings')}
+             'synths': SojuPack('Synclavier Synths', '#B79CFF', CREDIT, motif='rings'),
+             'guitars': SojuPack('Synclavier Guitars', '#FFD166', CREDIT, motif='waves')}
     report = []
     for part in disc.img.parts:
         for vol in part['volumes']:
@@ -210,21 +224,22 @@ def main(which):
             kept_sets = []
             for base, progs in fams.items():
                 up = base.upper()
-                if GUITAR.search(up) and not KEYS.search(up): continue
                 if re.search(r'NO VEL|DBL', up): continue
-                target = 'keys' if KEYS.search(up) else 'synths'
+                is_gtr = bool(GUITAR.search(up)) and not re.search(r'BSS|BASS|VOCAL', up)
+                target = 'keys' if KEYS.search(up) else 'guitars' if is_gtr else 'synths'
+                if target == 'synths' and GUITAR.search(up): continue   # held back from the shipped synth pack for now
                 if target != which: continue
                 zones = build_patch(disc, part, vol, progs)
                 if not zones: continue
                 sset = {z.src for z in zones}
                 if any(sset <= k for k in kept_sets): continue   # same samples as an earlier variant
                 kept_sets.append(sset)
-                shift = octave_vote(zones)
+                shift = octave_vote(zones) if (target != 'guitars' or 'PWR' in up) else 0   # guitars: trust the disc, except power chords (root measured an octave low)
                 for z in zones: z.root += shift          # map by ear: the key you press plays the pitch you hear
                 name, cat = nice(base), category(base)
                 names = [p.name for p in packs[which].patches]
                 if name in names: name = f'{name} {len([n for n in names if n.startswith(name)]) + 1}'
-                packs[which].add_patch(name, cat, zones, gain=patch_level(zones), velocity=0.85 if cat in ('Pianos', 'Electric Pianos', 'Clavs') else 0.6)
+                packs[which].add_patch(name, cat, zones, gain=patch_level(zones), velocity=0.85 if cat in ('Pianos', 'Electric Pianos', 'Clavs', 'Acoustic', 'Electric Clean', 'Electric Muted', 'Distorted') else 0.6)
                 bad = pitch_report(name, zones)
                 report.append((name, cat, len(zones), bad, shift))
     out = packs[which].write(OUT)

@@ -32,6 +32,9 @@ STYLE = {
     'Basses': (0.0, 0.12, 0, 0, 6, 0.75), 'Organs': (0.0, 0.08, 0, 0, 22, 0.0), 'Keys': (0.0, 0.45, 0, 0, 22, 0.85),
     'Pianos': (0.0, 0.35, 0, 0, 20, 0.9), 'Electric Pianos': (0.0, 0.4, 10, 0, 22, 0.85), 'Plucked': (0.0, 0.4, 0, 0, 22, 0.85),
     'Mallets': (0.0, 0.6, 0, 0, 24, 0.85), 'Bells': (0.0, 1.2, 8, 0, 30, 0.8), 'Textures': (0.0, 2.0, 20, 10, 40, 0.4),
+    'Atmospheres': (0.0, 2.5, 18, 12, 44, 0.4), 'Drones': (0.4, 3.0, 22, 8, 46, 0.3), 'FX': (0.0, 1.0, 0, 18, 30, 0.6),
+    'Kits': (0.0, 0.3, 0, 0, 12, 0.8), 'Breaks': (0.0, 0.3, 0, 0, 10, 0.6), 'Chops': (0.0, 0.2, 0, 0, 10, 0.7),
+    'Stabs': (0.0, 0.3, 0, 10, 20, 0.8), 'Sequences': (0.0, 0.4, 8, 16, 22, 0.6), 'Hits': (0.0, 0.5, 0, 12, 24, 0.8),
 }
 
 
@@ -56,6 +59,9 @@ class Zone:
     xfade: int = 0
     data: object = None      # optional numpy array (frames, ch) instead of reading src
     sr: int = 44100
+    end: int = 0             # exclusive end frame for slices (0 = whole file)
+    group: int = 0           # choke group
+    fixed: bool = False      # no keyboard pitch tracking
 
 
 @dataclass
@@ -66,6 +72,7 @@ class Patch:
     gain: float = 1.0
     velocity: float = 0.7
     defaults: dict = field(default_factory=dict)
+    oneshot: bool = False
 
 
 def safe(s):
@@ -77,7 +84,7 @@ class SojuPack:
         self.name, self.accent, self.credit, self.motif = name, accent, credit, motif
         self.patches = []
 
-    def add_patch(self, name, category, zones, gain=1.0, velocity=None, defaults=None, edge=18):
+    def add_patch(self, name, category, zones, gain=1.0, velocity=None, defaults=None, edge=18, oneshot=False):
         # make sure the top and bottom of the keyboard still sound: stretch the outermost zones up to `edge` semitones
         if zones and edge:
             lo_min = min(z.lo for z in zones); hi_max = max(z.hi for z in zones)
@@ -86,7 +93,7 @@ class SojuPack:
                 if z.hi == hi_max: z.hi = max(z.hi, min(127, z.root + edge))
         d, v = style_defaults(category)
         if defaults: d.update(defaults)
-        self.patches.append(Patch(name, category, zones, gain, v if velocity is None else velocity, d))
+        self.patches.append(Patch(name, category, zones, gain, v if velocity is None else velocity, d, oneshot))
 
     def write(self, packs_root, subtype='PCM_16'):
         out = os.path.join(packs_root, safe(self.name))
@@ -100,7 +107,7 @@ class SojuPack:
             pdir = safe(p.name)
             os.makedirs(os.path.join(out, 'samples', pdir), exist_ok=True)
             for i, z in enumerate(p.zones):
-                key = (z.src, z.start)
+                key = z.src
                 if key and key in written:
                     rel = written[key]
                 else:
@@ -116,10 +123,15 @@ class SojuPack:
                 if abs(z.gain - 1) > 1e-3: zj['gain'] = round(float(z.gain), 4)
                 if abs(z.pan) > 1e-3: zj['pan'] = round(float(z.pan), 3)
                 if z.start: zj['start'] = int(z.start)
+                if z.end: zj['end'] = int(z.end)
+                if z.group: zj['group'] = int(z.group)
+                if z.fixed: zj['fixed'] = True
                 if z.loop: zj['loop'] = [int(z.loop[0]), int(z.loop[1])]; zj['xfade'] = int(z.xfade)
                 zl.append(zj)
-            pj.append(dict(name=p.name, category=p.category, gain=round(float(p.gain), 4), velocity=round(float(p.velocity), 3),
-                           defaults={k: round(float(v), 2) for k, v in p.defaults.items()}, zones=zl))
+            pd = dict(name=p.name, category=p.category, gain=round(float(p.gain), 4), velocity=round(float(p.velocity), 3),
+                      defaults={k: round(float(v), 2) for k, v in p.defaults.items()}, zones=zl)
+            if p.oneshot: pd['oneshot'] = True
+            pj.append(pd)
         meta = dict(format='soju-pack', version=1, name=self.name, accent=self.accent, credit=self.credit,
                     background='skin/bg.png', patches=pj)
         json.dump(meta, open(os.path.join(out, 'pack.json'), 'w'), indent=1)

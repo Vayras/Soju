@@ -16,6 +16,8 @@ struct Zone
     float gain = 1.0f;               // linear
     float pan = 0.0f;                // -1 (left) .. 1 (right)
     int loopStart = -1, loopEnd = -1; // frames, inclusive end; -1 = one-shot
+    int group = 0;
+    bool fixed = false;              // plays at its recorded pitch on every key (FX, loops, breaks)                   // choke group: a new note in the same group cuts the old one (0 = none)
 };
 
 struct PatchDefaults
@@ -35,6 +37,7 @@ struct Patch
     juce::String name, category;
     float gain = 1.0f;
     float velocity = 0.7f;          // 0 = no velocity response, 1 = full
+    bool oneshot = false;           // ignore note-off: samples play to their end (drums, chops)
     PatchDefaults defaults;
     std::vector<Zone> zones;
 

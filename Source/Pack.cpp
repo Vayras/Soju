@@ -98,6 +98,7 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
     patch->category = pj.getProperty ("category", "").toString();
     patch->gain = (float) (double) pj.getProperty ("gain", 1.0);
     patch->velocity = (float) (double) pj.getProperty ("velocity", 0.7);
+    patch->oneshot = (bool) pj.getProperty ("oneshot", false);
     if (auto d = pj.getProperty ("defaults", {}); d.isObject())
     {
         auto get = [&d] (const char* k, float def) { return (float) (double) d.getProperty (k, def); };
@@ -123,6 +124,9 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
             auto total = (int) r->lengthInSamples;
             int len = total - start;
             if (le > 0) len = juce::jmin (len, le - start + 1);
+            const int end = (int) zj.getProperty ("end", 0);   // exclusive; 0 = to the end of the file
+            const bool sliced = end > start && le < 0;
+            if (sliced) len = juce::jmin (len, end - start);
             if (len <= 16)
                 continue;
             z.data.setSize ((int) juce::jmin (2u, r->numChannels), len);
@@ -136,6 +140,20 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
             z.tune = (float) (double) zj.getProperty ("tune", 0.0);
             z.gain = (float) (double) zj.getProperty ("gain", 1.0);
             z.pan = juce::jlimit (-1.0f, 1.0f, (float) (double) zj.getProperty ("pan", 0.0));
+            z.group = (int) zj.getProperty ("group", 0);
+            z.fixed = (bool) zj.getProperty ("fixed", false);
+            if (sliced || start > 0)
+            {
+                // short fades so slices cut from the middle of a recording never click
+                const int fi = start > 0 ? juce::jmin (len / 4, (int) (r->sampleRate * 0.0008)) : 0;
+                const int fo = sliced ? juce::jmin (len / 4, (int) (r->sampleRate * 0.004)) : 0;
+                for (int ch = 0; ch < z.data.getNumChannels(); ++ch)
+                {
+                    auto* d = z.data.getWritePointer (ch);
+                    for (int i = 0; i < fi; ++i) d[i] *= (float) i / (float) fi;
+                    for (int i = 0; i < fo; ++i) d[len - 1 - i] *= (float) i / (float) fo;
+                }
+            }
             if (ls >= start && le > ls)
             {
                 z.loopStart = ls - start;

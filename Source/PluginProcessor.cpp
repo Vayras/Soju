@@ -164,6 +164,10 @@ void SojuProcessor::startVoice (int note, int vel)
     for (int k = 0; k < nz; ++k)
     {
         const Zone* z = zs[k];
+        if (z->group > 0) // choke: fade out whatever else is sounding in this group
+            for (auto& c : voices)
+                if (c.active() && c.zone->group == z->group && c.stealStep == 0.0f)
+                    c.stealStep = 1.0f / (float) (0.005 * sr);
         // pick a free voice, else steal the oldest
         Voice* v = nullptr;
         for (auto& c : voices) if (! c.active()) { v = &c; break; }
@@ -193,9 +197,11 @@ void SojuProcessor::startVoice (int note, int vel)
 
 void SojuProcessor::stopNote (int note)
 {
+    const bool oneshot = active != nullptr && active->oneshot;
     for (auto& v : voices)
         if (v.active() && v.note == note && v.held)
         {
+            if (oneshot) { v.held = false; continue; } // plays to the end of its sample
             v.held = false;
             if (sustainPedal) v.sustained = true;
             else v.env.noteOff();
@@ -226,7 +232,7 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
         const int ls = z.loopStart, le = z.loopEnd, ll = le - ls + 1;
         const float* c0 = z.data.getReadPointer (0);
         const float* c1 = z.data.getReadPointer (z.data.getNumChannels() > 1 ? 1 : 0);
-        v.inc = std::pow (2.0, (v.note - z.root + z.tune + bend) / 12.0) * z.sampleRate / sr;
+        v.inc = std::pow (2.0, ((z.fixed ? 0 : v.note - z.root) + z.tune + bend) / 12.0) * z.sampleRate / sr;
         if (! v.held && ! v.sustained) { auto p = v.env.getParameters(); if (p.release != relS) { p.release = relS; v.env.setParameters (p); } }
         auto at = [&] (const float* d, int i) -> float
         {
@@ -253,6 +259,11 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
             L[s] += l * e * v.panL;
             R[s] += r * e * v.panR;
             v.pos += v.inc;
+            if (v.stealStep > 0.0f)
+            {
+                v.stealFade -= v.stealStep;
+                if (v.stealFade <= 0.0f) { v.zone = nullptr; break; }
+            }
             if (loop) { while (v.pos > le + 1) v.pos -= ll; }
             else if (v.pos >= len) { v.zone = nullptr; break; }
             if (! v.env.isActive()) { v.zone = nullptr; break; }

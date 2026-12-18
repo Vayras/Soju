@@ -144,3 +144,25 @@ def check_pitch(x, sr, root, start_frame, dur=0.5):
         return None
     c = (m - root) * 100
     return c - round(c / 1200) * 1200
+
+
+def free_pitch(mono, sr, fmin=25.0, fmax=1500.0):
+    """Pitch with no prior: YIN over several frames of the body. -> (midi float, spread in cents, n_frames) or (None, None, 0)"""
+    n = len(mono)
+    fl = int(min(0.3 * sr, max(0.08 * sr, n / 3)))
+    starts = np.linspace(int(0.04 * sr), max(int(0.04 * sr), n - fl), num=8).astype(int)
+    ms = []
+    for a in starts:
+        seg = mono[a:a + fl]
+        if len(seg) < fl: continue
+        f, ap = yin(seg, sr, fmin=fmin, fmax=fmax, thr=0.15)
+        if f and f > 0 and ap < 0.25:
+            ms.append(midi_of(f))
+    if len(ms) < 2:
+        return None, None, len(ms)
+    ms = np.array(ms)
+    med = float(np.median(ms))
+    good = ms[np.abs(ms - med) < 0.5]
+    if len(good) < max(2, len(ms) // 2):
+        return None, None, len(ms)
+    return float(good.mean()), float(good.std() * 100), len(good)
