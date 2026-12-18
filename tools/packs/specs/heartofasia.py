@@ -20,7 +20,7 @@ PLAYED = [  # (program, name, category, defaults)
     ('SITAR A', 'Sitar', 'Plucked', W(r=2.0, space=24)), ('SITAR-TAM A', 'Sitar + Tampura', 'Plucked', W(r=2.4, space=24)),
 ]
 PHRASES = [  # one phrase per key, played as recorded
-    ('INSTANT ASIA', 'Instant Asia'), ('INDIAN MENU', 'Indian Menu'),
+    ('INSTANT ASIA', 'Instant Asia'),
     ('IND PC MENU', 'Indian Piccolo Phrases'), ('IND ALT MENU', 'Indian Alto Flute Phrases'), ('IND BS MENU', 'Indian Bass Flute Phrases'),
     ('SERUL MENU', 'Seruling Phrases'), ('BUNGA MENU', 'Bunga Phrases'),
     ('CHINA MENU 1', 'Bamboo Flute Phrases I'), ('CHINA MENU 2', 'Bamboo Flute Phrases II'), ('CHINA MENU 3', 'Bamboo Flute Phrases III'),
@@ -30,12 +30,44 @@ PHRASES = [  # one phrase per key, played as recorded
     ('LUAN CHORDS', 'Luan Chords'), ('PIPA MENU PH', 'Pipa Phrases'), ('GLISS MENU', 'Sitar Glisses'),
     ('SITAR MENU 1', 'Sitar Phrases I'), ('SITAR MENU 2', 'Sitar Phrases II'), ('SITAR MENU 3', 'Sitar Phrases III'),
 ]
-EXTRA = {'Khlui Flute': dict(shift='auto'), 'Ban-Di Flute': dict(retune_hi=340), 'Ban-Di Flutter': dict(retune_hi=340)}
+EXTRA = {'Khlui Flute': dict(shift='auto'), 'Jakay': dict(shift=-12), 'Jakay Soft': dict(shift=-12), 'Pipa': dict(shift=-12),
+         'Pipa Tremolo': dict(shift=-12), 'Sitar': dict(shift=-12), 'Sitar + Tampura': dict(shift=-12), 'Ban-Di Flute': dict(retune_hi=340), 'Ban-Di Flutter': dict(retune_hi=340)}
 patches = [dict(dict(prog=p, name=n, cat=c, defaults=d, octfix=False, shift=0), **EXTRA.get(n, {})) for p, n, c, d in PLAYED]
 patches += [dict(prog=p, name=n, cat='Phrases', fixed='keep', defaults=P()) for p, n in PHRASES]
 
+# disc 2: gamelan and the orchestras of Indonesia, Malaysia and Thailand, Chinese and Indian percussion
+GAMELAN = [('BNANG WT1A-V', 'Bonang'), ('BONANG TT1-V', 'Bonang Pelog'), ('BNANG WT2A-V', 'Bonang II'), ('GAMBANG-V A', 'Gambang'),
+           ('KENONG WTA-V', 'Kenong'), ('KONGWONG-V A', 'Kong Wong Lek'), ('KULTANG WTA', 'Kulintang'),
+           ('BSKULNG WT A', 'Bass Kulintang'), ('RNT THUN A-V', 'Ranat Thun'), ('SAR MID -V A', 'Saron'),
+           ('SAR LO WTA-V', 'Saron Low'), ('SAR HI WTA-V', 'Saron High'), ('ANGKLUNGS A', 'Angklung'),
+           ('KEMPUR WTA-V', 'Kempur Gong'), ('SEWUKAN GONG', 'Sewukan Gong')]
+KITS2 = [('INDIAN MENU', 'Indian Percussion'), ('CHINESE MENU', 'Chinese Percussion'), ('GENDANG DRM', 'Gendang Drum'),
+         ('HAIRY DRUM', 'Hairy Drum'), ('MALAY PERC', 'Malay Percussion'), ('WAYANG PERC', 'Wayang Kulit Percussion'),
+         ('FINGERCYMS-V', 'Finger Cymbals')]
+PHRASES2 = [('BONANG MENU', 'Bonang Phrases'), ('GAMBANG MENU', 'Gambang Phrases'), ('KENONG MENU', 'Kenong Phrases'),
+            ('KONGWONGMENU', 'Kong Wong Phrases'), ('K.TANG MENU', 'Kulintang Phrases'), ('RANTTHN MENU', 'Ranat Thun Phrases'),
+            ('GLN HIT MENU', 'Gamelan Hits'), ('GAMLN MENU 1', 'Gamelan Orchestra I'), ('GAMLN MENU 2', 'Gamelan Orchestra II'),
+            ('GAMLN MENU 3', 'Gamelan Orchestra III'), ('MLYORC MENU1', 'Malay Orchestra I'), ('MLYORC MENU2', 'Malay Orchestra II'),
+            ('MLY PH MENU3', 'Malay Orchestra III'), ('MLY PH MENU4', 'Malay Orchestra IV'), ('THAIORC MENU', 'Thai Orchestra'),
+            ('ANGKLNG MENU', 'Angklung Phrases'), ('CH.LRG MENU', 'Chinese Cymbals Large'), ('CH.SML MENU', 'Chinese Cymbals Small'),
+            ('KASI MENU', 'Kasi Cymbals'), ('DRAGON MENU1', 'Dragon Drums I'), ('DRAGON MENU2', 'Dragon Drums II'),
+            ('INDIA MENU 1', 'Indian Ensemble I'), ('INDIA MENU 2', 'Indian Ensemble II'), ('INDIA MENU 3', 'Indian Ensemble III'),
+            ('INDIA MENU 4', 'Indian Ensemble IV'), ('INDIA MENU 5', 'Indian Ensemble V'), ('INDIA MENU 6', 'Indian Ensemble VI'),
+            ('INDSONG MENU', 'Indian Drum Song'), ('MLYDRM MENU1', 'Malay Drums I'), ('MLYDRM MENU2', 'Malay Drums II'),
+            ('WYGKLT MENU1', 'Wayang Kulit I'), ('WYGKLT MENU2', 'Wayang Kulit II')]
+G = lambda r: D(tone=100, r=r, echo=4, space=26)
+
 ISOS = [p for p in ('/root/orbit/src/spec/asia1.iso', '/root/orbit/src/spec/asia2.iso', '/root/orbit/src/spec/asia3.iso')
         if os.path.exists(p) and os.path.getsize(p) > 600e6]
+if any(i.endswith('asia2.iso') for i in ISOS):
+    OCT = {'Bass Kulintang': -12, 'Saron': 24, 'Saron Low': 24, 'Saron High': 24}   # measured: whole patch an octave off
+    patches += [dict(prog=p, name=n, cat='Gamelan', defaults=G(3.0 if 'Gong' in n else 1.6), octfix=False, shift=OCT.get(n, 0),
+                     retune=False, srfix=False, offset_fix=True) for p, n in GAMELAN]
+    patches += [dict(prog=p, name=n, cat='Percussion', fixed='keep', oneshot=True, defaults=D(tone=100, r=0.3, space=14))
+                for p, n in KITS2]
+    patches += [dict(prog=p, name=n, cat='Ensembles' if any(w in n for w in ('Orchestra', 'Ensemble', 'Drum', 'Wayang', 'Cymbal', 'Hits'))
+                     else 'Phrases', fixed='keep', defaults=P()) for p, n in PHRASES2]
+
 SPEC = dict(isos=ISOS, name='Heart of Asia', accent='#C8102E', motif='rings', srfix=True, retune=True,
             credit='Spectrasonics Heart of Asia (1997), Akai CD-ROMs (archive.org/details/SPEC-AKAICDS)', patches=patches)
 

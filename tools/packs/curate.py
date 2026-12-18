@@ -89,9 +89,11 @@ def build(spec):
             zones = src.zones(p['prog'])
         if not zones:
             print('  (empty)', p['name']); continue
-        if spec.get('srfix') and not p.get('oneshot'):
+        if p.get('srfix', spec.get('srfix')) and not p.get('oneshot'):
             srfix(zones)
-        if (spec.get('retune') or p.get('retune')) and not p.get('oneshot') and not p.get('fixed'):
+        if p.get('offset_fix'):
+            offset_fix(zones)
+        if p.get('retune', spec.get('retune')) and not p.get('oneshot') and not p.get('fixed'):
             retune(zones, hi=p.get('retune_hi', 260))
         if 'root' in p:   # curator's ear/spectrum decision for single-sample patches
             for z in zones: z.root, z.tune = p['root'], p.get('tune', 0.0)
@@ -396,3 +398,22 @@ def groove_kits(src, fix=None, skip=None):
                 order = [f'{p}@{di}' for p in singles + [progs[0]] + multi]
                 out.append((bpm, fix.get(raw, raw.title()), order))
     return sorted(out)
+
+
+def offset_fix(zones, cents=1200 * math.log2(48000 / 44100.0)):
+    """Whole-patch version of srfix for instruments with their own tuning (gamelan): when most zones sound one
+    48k/44.1k step (about 147 cents) off, move every zone by exactly that step, keeping the tuning between notes."""
+    from analysis import free_pitch
+    offs = []
+    for z in zones:
+        m, sd, nf = free_pitch(z.data.mean(axis=1), z.sr)
+        if m is None or sd > 25: continue
+        o = (m - z.root + z.tune) * 100
+        offs.append(o - round(o / 1200) * 1200)
+    if len(offs) < 2: return 0
+    for sign in (1, -1):
+        near = sum(1 for o in offs if abs(o - sign * cents) < 40)
+        if near >= 0.6 * len(offs):
+            for z in zones: z.tune -= sign * cents / 100.0
+            return sign
+    return 0

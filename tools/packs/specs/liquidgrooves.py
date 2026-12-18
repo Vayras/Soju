@@ -20,6 +20,14 @@ for bpm, name, order in groove_kits(Source(ISOS), FIX):
     patches.append(dict(zones=bank(order, first=36), name=f'{name} {bpm}', cat='Groove Sets',
                         defaults=D(tone=100, r=0.06, space=5)))
 
+HITS = [('WD MENU 1', 'WaveDrum Hits I'), ('WD MENU 2', 'WaveDrum Hits II'), ('LG DRUM MENU', 'Liquid Drum Kit'),
+        ('LG PRC MENU1', 'Percussion Hits I'), ('LG PRC MENU2', 'Percussion Hits II'), ('CONGAS+BGOS', 'Congas + Bongos'),
+        ('ETHNIC DRUMS', 'Ethnic Drums'), ('POTS + PANS', 'Pots + Pans'), ('METALS', 'Metals'), ('BR.TIMBALES', 'Brush Timbales'),
+        ('SHAKE IT UP', 'Shakers')]
+if len(ISOS) > 1:
+    patches += [dict(prog=f'{p}@1', name=n, cat='Kits', fixed='keep', oneshot=True, defaults=D(tone=100, r=0.2, space=6))
+                for p, n in HITS]
+
 SPEC = dict(isos=ISOS, name='Liquid Grooves', accent='#2FB8E0', motif='waves',
             credit='Spectrasonics Liquid Grooves (1997), Akai CD-ROMs A + B (archive.org/details/SPEC-AKAICDS)',
             patches=patches)
