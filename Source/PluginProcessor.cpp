@@ -195,7 +195,8 @@ void SojuProcessor::startVoice (int note, int vel, int sampleOffset)
             const double into = std::fmod (std::max (0.0, ppq), (double) z->beats);
             const double frames = z->data.getNumSamples();
             const double end = (z->loopEnd > 0 ? z->loopEnd + 1 : frames);
-            v->vt = juce::jlimit (0.0, end - 1, into / z->beats * end);
+            // beats are whole beats of the groove; a one-shot may ring on past them, so place by the zone's own tempo
+            v->vt = juce::jlimit (0.0, end - 1, into * 60.0 / z->bpm * z->sampleRate);
         }
         juce::ADSR::Parameters ap;
         ap.attack = attackSec (*pAttack);

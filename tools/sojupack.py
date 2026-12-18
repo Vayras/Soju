@@ -62,6 +62,7 @@ class Zone:
     end: int = 0             # exclusive end frame for slices (0 = whole file)
     group: int = 0           # choke group
     fixed: bool = False      # no keyboard pitch tracking
+    tempo: float = 0.0       # labelled tempo of a loop (tempo_tag snaps the measured tempo to it)
 
 
 @dataclass
@@ -125,6 +126,7 @@ class SojuPack:
                 if z.start: zj['start'] = int(z.start)
                 if z.end: zj['end'] = int(z.end)
                 if z.group: zj['group'] = int(z.group)
+                if z.tempo: zj['tempo'] = float(z.tempo)
                 if z.fixed: zj['fixed'] = True
                 if z.loop: zj['loop'] = [int(z.loop[0]), int(z.loop[1])]; zj['xfade'] = int(z.xfade)
                 zl.append(zj)

@@ -4,7 +4,7 @@ Each kit is one patch: every distinct loop of the kit on its own key from C2 up 
 remixes and the individual parts), all locked to the host tempo, so you can layer and mute parts as you play."""
 import os, re, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from curate import build, D, bank, Source
+from curate import build, D, bank, Source, groove_kits
 
 ISOS = [os.environ.get('LG_A', '/root/orbit/src/spec/liquida.iso'), os.environ.get('LG_B', '/root/orbit/src/spec/liquidb.iso')]
 ISOS = [i for i in ISOS if os.path.exists(i) and os.path.getsize(i) > 600_000_000]
@@ -15,29 +15,8 @@ FIX = {'MYSTEROUS': 'Mysterious', 'SANDCASTL': 'Sand Castle', 'LAYITDOWN': 'Lay 
        'CLASSBOB': 'Class Bob', 'RESOSOUL': 'Resosoul', 'SWINGTOMS': 'Swing Toms', 'SOUL BOB': 'Soul Bob'}
 
 
-def kits():
-    src = Source(ISOS)
-    out, seen = [], set()
-    for di, disc in enumerate(src.discs):
-        for part in disc.img.parts:
-            for vol in part['volumes']:
-                m = re.match(r'\s*(\d{2,3})\s+(.+?)\s*$', vol['name'])
-                if not m: continue
-                bpm, raw = int(m.group(1)), m.group(2)
-                if raw in seen: continue
-                seen.add(raw)
-                progs = [it[1] for it in vol['items'] if it[0] == 'p']
-                # single-loop mixes first, then the key-mapped kit programs (their extra parts land after)
-                singles = [p for p in progs if not re.search(r'ELEMENTS|REMIXES', p)][1:]
-                multis = [progs[0]] + [p for p in progs if re.search(r'ELEMENTS|REMIXES', p)]
-                order = [f'{p}@{di}' for p in singles + multis]
-                name = FIX.get(raw.strip(), raw.strip().title())
-                out.append((bpm, name, order))
-    return sorted(out)
-
-
 patches = []
-for bpm, name, order in kits():
+for bpm, name, order in groove_kits(Source(ISOS), FIX):
     patches.append(dict(zones=bank(order, first=36), name=f'{name} {bpm}', cat='Groove Sets',
                         defaults=D(tone=100, r=0.06, space=5)))
 

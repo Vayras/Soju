@@ -58,7 +58,7 @@ def main(pack, dry=False):
         for z in p['zones']:
             for k in ('bpm', 'beats', 'slices'): z.pop(k, None)
             whole_loop = 'loop' in z
-            if not (loopy or (whole_loop and z.get('fixed'))): continue
+            if not (loopy or (whole_loop and z.get('fixed')) or z.get('tempo')): continue
             x, sr = sf.read(os.path.join(pack, z['file']), always_2d=True, dtype='float32')
             st = z.get('start', 0)
             en = z.get('end', 0) or len(x)
@@ -69,7 +69,19 @@ def main(pack, dry=False):
             dur = len(seg) / sr
             if dur < 0.4: continue
             t = G.tempo(seg, sr, 60, 190) if dur > 1.0 else None
-            bpm, b = choose(dur, t, rng)
+            label = z.get('tempo') or ((rng[0] + rng[1]) / 2 if rng and rng[1] / rng[0] < 1.07 else None)
+            zr = (label * 0.95, label * 1.05) if label else rng
+            bpm, b = choose(dur, t, zr)
+            if bpm is None and label and 'loop' not in z:
+                # a groove recorded with its ring-out: whole beats at the labelled tempo, then up to 3/4 of a beat of tail
+                nb = dur * label / 60.0
+                whole = math.floor(nb + 0.05)
+                if whole >= 1 and nb - whole <= 0.75:
+                    z['bpm'] = round(float(label), 4); z['beats'] = float(whole)
+                    if percussive(seg, sr) >= 2.0:
+                        z['slices'] = [int(o + st) for o in G.onsets(y[:le + 1], sr, min_gap=0.05)]
+                    tagged += 1
+                continue
             if bpm is None: continue
             z['bpm'] = round(bpm, 4)
             z['beats'] = round((le + 1) * bpm / 60.0 / sr, 4)

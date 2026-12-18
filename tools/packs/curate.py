@@ -91,8 +91,8 @@ def build(spec):
             print('  (empty)', p['name']); continue
         if spec.get('srfix') and not p.get('oneshot'):
             srfix(zones)
-        if spec.get('retune') and not p.get('oneshot'):
-            retune(zones)
+        if (spec.get('retune') or p.get('retune')) and not p.get('oneshot') and not p.get('fixed'):
+            retune(zones, hi=p.get('retune_hi', 260))
         if 'root' in p:   # curator's ear/spectrum decision for single-sample patches
             for z in zones: z.root, z.tune = p['root'], p.get('tune', 0.0)
             p = dict(p, autoroot=True)
@@ -353,3 +353,46 @@ def retune(zones, lo=20, hi=260):
         if lo <= abs(off) <= hi:
             z.tune -= off / 100.0; n += 1
     return n
+
+
+def groove_bands(kits, bands, first=36, name_keys=False):
+    """Several groove kits in one patch per tempo band: kit after kit up the keyboard, each loop tagged with its kit's tempo.
+    bands: [(lo, hi)] inclusive BPM. Returns [(label, zones_fn)]."""
+    out = []
+    for lo, hi in bands:
+        ks = [k for k in kits if lo <= k[0] <= hi]
+        if not ks: continue
+        def f(src, ks=ks):
+            zs, seen = [], set()
+            for bpm, name, order in ks:
+                for z in bank(order, first=0)(src):
+                    if z.src in seen: continue
+                    seen.add(z.src); z.tempo = bpm; zs.append(z)
+            zs = zs[:128 - first]
+            for i, z in enumerate(zs):
+                z.lo = z.hi = z.root = first + i
+            return zs
+        out.append((f'{lo}-{hi}', f, ks))
+    return out
+
+
+def groove_kits(src, fix=None, skip=None):
+    """Spectrasonics groove discs: one volume per kit, named '<bpm> <NAME>'. Returns [(bpm, name, [programs])] with the
+    single-loop programs first and the key-mapped kit programs after (their extra loops land on the following keys)."""
+    out, seen = [], set()
+    fix = fix or {}
+    for di, disc in enumerate(src.discs):
+        for part in disc.img.parts:
+            for vol in part['volumes']:
+                m = re.match(r'\s*(\d{2,3})\s+(.+?)\s*$', vol['name'])
+                if not m: continue
+                bpm, raw = int(m.group(1)), ' '.join(m.group(2).split())
+                if (bpm, raw) in seen or (skip and re.search(skip, raw)): continue
+                seen.add((bpm, raw))
+                progs = [it[1] for it in vol['items'] if it[0] == 'p']
+                if not progs: continue
+                multi = [p for p in progs if re.search(r'ELEMENTS|REMIXES|FILLS|MENU', p)]
+                singles = [p for p in progs[1:] if p not in multi]
+                order = [f'{p}@{di}' for p in singles + [progs[0]] + multi]
+                out.append((bpm, fix.get(raw, raw.title()), order))
+    return sorted(out)
