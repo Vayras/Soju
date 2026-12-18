@@ -4,7 +4,7 @@ balafon and marimbas, and the drums: sangba, dun-dun, Burundi drummers, djembe, 
 Played instruments keep their own tunings (no retuning; only the disc's 48k/44.1k header offset is taken out)."""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from curate import build, D
+from curate import build, D, bank
 
 V = lambda **k: D(tone=k.get('tone', 90), a=k.get('a', 0.05), r=k.get('r', 1.0), motion=4, echo=4, space=k.get('space', 34))
 M = lambda r=1.2: D(tone=100, r=r, echo=4, space=22)
@@ -63,8 +63,57 @@ OCT = {'Reed Pipe': 12, 'Reed Pipe II': 12, 'Clay Flute': 12, 'East African Harp
 patches = [dict(prog=p, name=n, cat=c, defaults=d, octfix=False, shift=OCT.get(n, 0), offset_fix=True) for p, n, c, d in PLAYED]
 patches += [dict(prog=p, name=n, cat=c, fixed='keep', oneshot=o, defaults=H() if o else V(r=1.2)) for p, n, c, o in MENUS]
 
+# disc 1B: voices, phrases, grooves and songs (each patch is the disc's own menu: one phrase per key, hold to play)
+B = [('UM MAY-O', 'Um May-O', 'Choir Phrases'), ('O-WA', 'O-Wa', 'Choir Phrases'), ('MMM+RESPONSE', 'Men Hums', 'Choir Phrases'),
+     ('M.MMM CHORDS', 'Men Mmm Chords', 'Choir Phrases'), ('ASUMEBELE', 'Asumebele', 'Choir Phrases'),
+     ('M.CHOIR PHRS', 'Men Choir Phrases', 'Choir Phrases'), ('ZULU FEMALES', 'Zulu Women', 'Choir Phrases'),
+     ('MIXED CHOIR', 'Mixed Choir', 'Choir Phrases'), ('CLAPIN BERBR', 'Clapping Choir', 'Choir Phrases'),
+     ('M.WORDLESS', 'Solo Man', 'Solo Voices'), ('SNEAKY MAN', 'Night Singer', 'Solo Voices'), ('SOLO M.CALLS', 'Man Calls', 'Solo Voices'),
+     ('FEMALE CALLS', 'Woman Calls', 'Solo Voices'), ('LULLABYE', 'Lullaby', 'Solo Voices'), ('LITTLE GIRL', 'Little Girl', 'Solo Voices'),
+     ('PENNY WH.PHR', 'Pennywhistle', 'Phrases'), ('S.AF.FLT PHR', 'South African Flute', 'Phrases'),
+     ('W.AF.SAX PHR', 'West African Sax', 'Phrases'), ('HARP PH MENU', 'Harp Grooves', 'Phrases'),
+     ('BERIMB. MENU', 'Berimbau Grooves', 'Phrases'), ('SM MOBOW PHR', 'Mouth Bow Phrases', 'Phrases'),
+     ('OUD+DUMBEK', 'Oud + Dumbek', 'Phrases'), ('SINTIR GRVS', 'Sintir', 'Phrases'), ('KWELA GTMENU', 'Kwela Guitar', 'Phrases'),
+     ('BZ KALIM2 PH', 'Kalimba Phrases', 'Phrases'), ('VIB KALIM PH', 'Vibrato Kalimba Phrases', 'Phrases'),
+     ('BS MBIRA1 PH', 'Mbira Phrases', 'Phrases'), ('GR MBIRA PHR', 'Grand Mbira Phrases', 'Phrases'),
+     ('BZXYLO PH MN', 'Xylophone Phrases', 'Phrases'), ('SLIT PH MENU', 'Slit Drum Phrases', 'Phrases'),
+     ('BENT PH MENU', 'Bent Marimba Phrases', 'Phrases'),
+     ('AFRO TRANCE', 'Afro Trance', 'Grooves'), ('DJEMBE DANCE', 'Djembe Dance', 'Grooves'), ('TRIBAL DANCE', 'Tribal Dance', 'Grooves'),
+     ('RAINDANCE', 'Rain Dance', 'Grooves'), ('REJOICING', 'Rejoicing', 'Grooves'), ('HARVEST MENU', 'Harvest', 'Grooves'),
+     ('RITUAL DANCE', 'Ritual Dance', 'Grooves'),
+     ('MADZI KUZIMA', 'Madzi Kuzima', 'Songs'), ('ISAIA F', 'Isaia', 'Songs'), ('AHO', 'Aho', 'Songs'),
+     ('HE IS COMING', 'He Is Coming', 'Songs'), ('SACRED DANCE', 'Sacred Dance', 'Songs'), ('ALLELU-TRIA', 'Alleluia', 'Songs'),
+     ('ALLELU-CHANT', 'Alleluia Chant', 'Songs')]
+
 ISOS = [p for p in ('/root/orbit/src/spec/africa1a.iso', '/root/orbit/src/spec/africa1b.iso', '/root/orbit/src/spec/africa2.iso')
         if os.path.exists(p) and os.path.getsize(p) > 628e6]
+if any(i.endswith('africa1b.iso') for i in ISOS):
+    di = [i for i in ISOS].index([i for i in ISOS if i.endswith('africa1b.iso')][0])
+    patches += [dict(prog=f'{p}@{di}', name=n, cat=c, fixed='keep', defaults=V(a=0.001, r=0.8, space=24)) for p, n, c in B]
+    patches.append(dict(zones=bank([f'{p}@{di}' for p in ('DANCEBRACELT', 'DANCINGMETAL', 'UDU RIM GRV', 'UDU RATTLER', 'UDU CALLS',
+                                                       'THICK SHAKES', '3-4 SHAKER', 'AF.SHAKEITUP', 'SYNCOPATE', 'STRAIGHTIME',
+                                                       'ZULUS 1 LP', 'ZULUS 2 LP', 'ZULUS 3 LP')], first=36),
+                        name='Percussion Loops', cat='Grooves', defaults=V(a=0.001, r=0.3, space=14)))
+
+# Vol. 2: songs recorded in Kenya (each menu: the song's sections one per key), wildlife and village atmospheres, hits
+SONGS2 = [('MAASSAI MENU', 'Maasai'), ('GOLI MENU', 'Goli Ni'), ('WOKAN MENU', 'Wokanekwa'), ('TRUKANA MENU', 'Turkana'),
+          ('RAINMKR MENU', 'Rainmaker'), ('KAMBA MENU', 'Kamba Dance'), ('NYATITI MENU', 'Nyatiti Harvest'),
+          ('SINARAH MENU', 'Sinarah'), ('NANDI MENU', 'Nandi'), ('MAGHEDA MENU', 'Magheda'), ('KAANDA MENU', 'Kaanda'),
+          ('DENGHE MENU', 'Denghe'), ('DAGHE  MENU', 'Daghe'), ('FOLK MENU', 'Folk Songs'), ('CATTLE MENU', 'Cattle Song'),
+          ('MOGOLYO MENU', 'Mogolyo'), ('FLOWER MENU', 'Blossom'), ('BIRARIO MENU', 'Birario'), ('ANEJIBI MENU', 'Anejibi'),
+          ('ISIKUTI MENU', 'Isikuti'), ('NYANZA MENU', 'Nyanza'), ('ACHIBURUMENU', 'Achiburu'), ('WARRIOR MENU', 'Warriors')]
+WILD = ['RHINO', 'HIPPO POOL', 'WILDEBEEST', 'MONKEYS 1', 'MONKEYS 2', 'MONKEYS 3', 'MARA CRICKET', 'NIGHT CRICK1', 'NIGHT CRICK2',
+        'PLAINS CRICK', 'TINKLE FROGS', 'FLIES', 'FLY-BY', 'MARA BIRDS', 'REED WARBLER', 'WEAVERBIRDS1', 'WEAVERBIRDS2']
+VILLAGE = ['RAINSTORM', 'BROOK', 'CHILDS PLAY', 'BREAKFAST', 'MARKETPLACE']
+if any(i.endswith('africa2.iso') for i in ISOS):
+    d2 = [i.endswith('africa2.iso') for i in ISOS].index(True)
+    patches += [dict(prog=f'{p}@{d2}', name=n, cat='Kenya Songs', fixed='keep', defaults=V(a=0.001, r=0.8, space=20)) for p, n in SONGS2]
+    patches += [dict(zones=bank([f'{p}@{d2}' for p in WILD], first=48), name='Wildlife', cat='Atmospheres',
+                     defaults=V(a=0.2, r=2.0, space=20)),
+                dict(zones=bank([f'{p}@{d2}' for p in VILLAGE], first=48), name='Village + Weather', cat='Atmospheres',
+                     defaults=V(a=0.2, r=2.0, space=10)),
+                dict(prog=f'HITS MENU@{d2}', name='African Hits', cat='Voices', fixed='keep', oneshot=True, defaults=H())]
+
 SPEC = dict(isos=ISOS, name='Heart of Africa', accent='#D9822B', motif='rings',
             credit='Spectrasonics Heart of Africa (1998), Akai CD-ROMs (archive.org/details/SPEC-AKAICDS)', patches=patches)
 

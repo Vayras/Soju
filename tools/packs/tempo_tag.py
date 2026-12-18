@@ -76,13 +76,18 @@ def main(pack, dry=False):
                 # a groove recorded with its ring-out: whole beats at the labelled tempo, then up to 3/4 of a beat of tail
                 nb = dur * label / 60.0
                 whole = math.floor(nb + 0.05)
-                if whole >= 1 and nb - whole <= 0.75:
+                if whole in (2, 4, 8, 16, 32) and nb - whole <= 0.75:
                     z['bpm'] = round(float(label), 4); z['beats'] = float(whole)
                     if percussive(seg, sr) >= 2.0:
                         z['slices'] = [int(o + st) for o in G.onsets(y[:le + 1], sr, min_gap=0.05)]
                     tagged += 1
                 continue
             if bpm is None: continue
+            if not (loopy or label or rng):
+                # an unlabelled loop outside a loop category: sync it only when its length and its measured beat agree
+                if not t or ls > 0: continue
+                r = math.log2(bpm / t)
+                if abs(r - round(r)) > 0.04 or abs(round(r)) > 1 or b not in (2, 4, 8, 16, 32): continue
             z['bpm'] = round(bpm, 4)
             z['beats'] = round((le + 1) * bpm / 60.0 / sr, 4)
             if percussive(seg, sr) >= 2.0:

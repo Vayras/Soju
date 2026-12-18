@@ -374,7 +374,7 @@ def groove_bands(kits, bands, first=36, name_keys=False):
             for i, z in enumerate(zs):
                 z.lo = z.hi = z.root = first + i
             return zs
-        out.append((f'{lo}-{hi}', f, ks))
+        out.append((f'{lo}-{hi}' if lo != hi else f'{lo}', f, ks))
     return out
 
 
