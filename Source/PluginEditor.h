@@ -138,7 +138,8 @@ public:
     void setTabForTests (int tab);
     void setBrowserOpenForTests (bool open, int filterMode = 0);
 
-    static constexpr int W = 880, H = 520;
+    static constexpr int W = 880, H = 520, compactH = 314;
+    std::function<void(int)> onHeightChanged;
 
 private:
     void timerCallback() override;
@@ -220,7 +221,7 @@ private:
     bool hasWave = false;
     float animPhase = 0.0f;
 
-    int activeTab = 0; // 0=Mod Matrix, 1=Cyc Env & LFO, 2=Arp & Spice
+    int activeTab = -1; // 0=Mod Matrix, 1=Cyc Env & LFO, 2=Arp & Spice
     bool browserOpen = false;
     uint32_t diceRng = 0x51a7beefu;
 };
@@ -238,5 +239,6 @@ public:
 private:
     SojuProcessor& proc;
     Panel panel;
+    void fitPanel (int height);
 };
 } // namespace soju

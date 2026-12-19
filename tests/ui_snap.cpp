@@ -1,5 +1,5 @@
 // Headless 2x UI snapshot renderer: soju_ui_snap
-// Saves all 3 matte-black Arturia tabs + second pack accent to /tmp/soju_arturia_*.png.
+// Render the compact panel, all three tabs and the preset browser.
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
 #include <juce_events/juce_events.h>
@@ -107,20 +107,41 @@ int main()
     for (int i = 0; i < 4; ++i)
         juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
 
+    saveSnap (ed, "/tmp/soju_compact.png");
     ed.setTabForTests (0);
-    saveSnap (ed, "/tmp/soju_p5_matrix.png");
+    saveSnap (ed, "/tmp/soju_redesign_matrix.png");
 
     ed.setTabForTests (1);
-    saveSnap (ed, "/tmp/soju_p5_mod.png");
+    saveSnap (ed, "/tmp/soju_redesign_mod.png");
 
     ed.setTabForTests (2);
-    saveSnap (ed, "/tmp/soju_p5_arp.png");
+    saveSnap (ed, "/tmp/soju_redesign_arp.png");
 
     ed.setBrowserOpenForTests (true, 1); // ALL packs
-    saveSnap (ed, "/tmp/soju_p5_browser_all.png");
+    saveSnap (ed, "/tmp/soju_redesign_browser_all.png");
 
     ed.setBrowserOpenForTests (true, 3); // USER tab
-    saveSnap (ed, "/tmp/soju_p5_browser_user.png");
+    saveSnap (ed, "/tmp/soju_redesign_browser_user.png");
 
+    for (int width : { 660, 880, 1100, 1760 })
+    {
+        ed.setTabForTests (-1);
+        const auto fits = [&] (int height)
+        {
+            return ed.getWidth() == width && ed.getHeight() == juce::roundToInt (double (width) * height / soju::Panel::W);
+        };
+        ed.setSize (width, juce::roundToInt (double (width) * soju::Panel::compactH / soju::Panel::W));
+        ed.setBrowserOpenForTests (true, 0);
+        if (! fits (soju::Panel::H)) return 2;
+        ed.setBrowserOpenForTests (false);
+        if (! fits (soju::Panel::compactH)) return 3;
+        for (int tab = 0; tab < 3; ++tab)
+        {
+            ed.setTabForTests (tab);
+            if (! fits (soju::Panel::H)) return 4;
+            ed.setTabForTests (-1);
+            if (! fits (soju::Panel::compactH)) return 5;
+        }
+    }
     return 0;
 }
