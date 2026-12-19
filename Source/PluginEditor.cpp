@@ -445,14 +445,6 @@ PresetBrowser::~PresetBrowser()
     list.setModel (nullptr);
 }
 
-void PresetBrowser::setAccent (juce::Colour c)
-{
-    accent = c;
-    search.setColour (juce::TextEditor::focusedOutlineColourId, accent);
-    repaint();
-    list.repaint();
-}
-
 void PresetBrowser::openWithFilter (int fm)
 {
     if (savePromptMode) search.setText ({}, false);
@@ -874,12 +866,8 @@ void Panel::toggleCurrentFavorite()
 
 void Panel::refresh()
 {
-    if (auto* pk = proc.currentPack())
-    {
-        look.accent = pk->accent;
-        matrixGrid.setAccent (pk->accent);
-        presetBrowser.setAccent (pk->accent);
-    }
+    matrixGrid.repaint();
+    presetBrowser.repaint();
     const int eng = juce::jlimit (0, 4, getParamChoice ("mf_engine"));
     shownEngine = eng;
     matrixGrid.setEngineIndex (eng);

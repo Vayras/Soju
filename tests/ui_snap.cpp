@@ -30,6 +30,14 @@ int main()
     soju::SojuProcessor proc;
     proc.prepareToPlay (44100.0, 256);
 
+    // Capture startup before selecting the demo pack, which already has purple metadata.
+    {
+        soju::SojuEditor startup (proc);
+        for (int i = 0; i < 8; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+        saveSnap (startup, "/tmp/soju_startup.png");
+    }
+
     const auto& packs = proc.packFolders();
     int drIdx = -1, blIdx = -1;
     for (int i = 0; i < (int) packs.size(); ++i)

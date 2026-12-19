@@ -3,8 +3,7 @@
 A light, pack-based rompler plugin (AU / VST3 / standalone) built with JUCE.
 
 - **Light:** only the patch you choose is decoded into memory. Samples ship as FLAC.
-- **Pack-specific UI:** each pack brings its own accent colour and background. The panel stays minimal: pack, patch and six knobs.
-- **Six knobs:** Tone, Attack, Release (Shape) and Motion, Echo, Space (Colour). Echo is a dotted-eighth delay synced to the host tempo.
+- **Interface:** The editor keeps its purple accent across all packs. Open the lower tabs for modulation, drive and arpeggiator controls.
 
 ## Packs
 

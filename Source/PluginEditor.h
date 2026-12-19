@@ -5,10 +5,12 @@
 
 namespace soju
 {
+inline const juce::Colour kSojuPurple { 0xff9b6bff };
+
 class KnobLook : public juce::LookAndFeel_V4
 {
 public:
-    juce::Colour accent { 0xffffb35c };
+    const juce::Colour accent { kSojuPurple };
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float a0, float a1, juce::Slider&) override;
 };
 
@@ -26,7 +28,6 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
-    void setAccent (juce::Colour c) { accent = c; repaint(); }
     void setEngineIndex (int idx) { if (engineIdx != idx) { engineIdx = idx; repaint(); } }
     void clearAll();
     juce::String readoutText() const;
@@ -38,7 +39,7 @@ private:
     const char* destName (int dst) const noexcept;
 
     SojuProcessor& proc;
-    juce::Colour accent { 0xffffb35c };
+    const juce::Colour accent { kSojuPurple };
     int engineIdx = 0;
     int selSrc = -1, selDst = -1;
     int dragSrc = -1, dragDst = -1;
@@ -73,7 +74,6 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     bool keyPressed (const juce::KeyPress&) override;
 
-    void setAccent (juce::Colour c);
     void openWithFilter (int filterMode); // 0=PACK, 1=ALL, 2=FAV, 3=USER
     int getFilterMode() const noexcept { return filterMode; }
     void dismissFocus();
@@ -95,7 +95,7 @@ private:
 
     SojuProcessor& proc;
     std::set<juce::String>& favs;
-    juce::Colour accent { 0xffffb35c };
+    const juce::Colour accent { kSojuPurple };
     int filterMode = 0; // 0=PACK, 1=ALL, 2=FAV, 3=USER
     bool savePromptMode = false;
     bool globalIndexBuilt = false;
