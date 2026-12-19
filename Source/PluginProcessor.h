@@ -232,6 +232,8 @@ private:
     int reverbTailSamples = 0;
     int echoTailSamples = 0;
     juce::SmoothedValue<float> cutoff, echoWet, chorusMix, delaySampsL, delaySampsR, resSmooth, pressSmooth, tiltSmooth;
+    float outputGain = 1.0f, outputRecovery = 0.0f;
+    int outputHold = 0, outputHoldLength = 0;
     juce::SmoothedValue<float> driveSmooth, volSmooth, ccCutSmooth, ccResSmooth;
 
     // Cached raw parameter pointers (existing + ADSR)

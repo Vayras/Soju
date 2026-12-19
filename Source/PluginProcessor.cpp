@@ -470,6 +470,10 @@ void SojuProcessor::prepareToPlay (double sampleRate, int block)
     pressSmooth.reset (sr, 0.02); pressSmooth.setCurrentAndTargetValue (0.0f);
     tiltSmooth.reset (sr, 0.025); tiltSmooth.setCurrentAndTargetValue (0.0f);
     driveSmooth.reset (sr, 0.02); driveSmooth.setCurrentAndTargetValue (driveCur);
+    outputGain = 1.0f;
+    outputHold = 0;
+    outputHoldLength = juce::roundToInt (sr * 0.015);
+    outputRecovery = (float) -std::expm1 (-1.0 / (0.15 * sr));
     volSmooth.reset (sr, 0.02); volSmooth.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (pVolume->load()));
     ccCutSmooth.reset (sr, 0.02); ccCutSmooth.setCurrentAndTargetValue (0.0f);
     ccResSmooth.reset (sr, 0.02); ccResSmooth.setCurrentAndTargetValue (0.0f);
@@ -1862,25 +1866,31 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     volSmooth.setTargetValue (juce::Decibels::decibelsToGain (pVolume->load()));
     volSmooth.applyGain (buffer, n);
-    // gentle soft clip above about -2 dBFS so dense chords never hard-clip
+    // Stereo-linked peak limiting after master gain. Hold through low-frequency
+    // cycles, then release gradually across blocks without adding MIDI latency.
+    constexpr float ceiling = 0.8f;
     float blkPkL = 0.0f, blkPkR = 0.0f;
-    for (int ch = 0; ch < 2; ++ch)
+    auto* outL = buffer.getWritePointer (0);
+    auto* outR = buffer.getWritePointer (1);
+    for (int i = 0; i < n; ++i)
     {
-        auto* d = buffer.getWritePointer (ch);
-        float pk = 0.0f;
-        for (int s = 0; s < n; ++s)
+        const float left = std::isfinite (outL[i]) ? outL[i] : 0.0f;
+        const float right = std::isfinite (outR[i]) ? outR[i] : 0.0f;
+        const float peak = juce::jmax (std::abs (left), std::abs (right));
+        if (outputHold > 0)
+            --outputHold;
+        else
+            outputGain += (1.0f - outputGain) * outputRecovery;
+
+        if (peak * outputGain > ceiling)
         {
-            float x = d[s];
-            const float ax = std::abs (x);
-            if (! std::isfinite (x)) x = 0.0f;
-            else if (ax > 0.8f)
-                x = std::copysign (0.8f + 0.2f * std::tanh ((ax - 0.8f) / 0.2f), x);
-            d[s] = x;
-            const float absOut = std::abs (x);
-            if (absOut > pk) pk = absOut;
+            outputGain = ceiling / peak;
+            outputHold = outputHoldLength;
         }
-        if (ch == 0) blkPkL = pk;
-        else blkPkR = pk;
+        outL[i] = left * outputGain;
+        outR[i] = right * outputGain;
+        blkPkL = juce::jmax (blkPkL, std::abs (outL[i]));
+        blkPkR = juce::jmax (blkPkR, std::abs (outR[i]));
     }
 
     // Lock-free UI telemetry: stereo peak meters with smooth decay + active voice count & playhead

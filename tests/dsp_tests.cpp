@@ -189,12 +189,17 @@ int main()
         p.prepareToPlay (kSR, kBlk);
         auto single = makeSinePatch (220.0, 44100, 1, false);
         auto dual   = makeSinePatch (220.0, 44100, 1, true);
+        // Compare layer levels below the limiter threshold so gain reduction
+        // cannot mask the extra layer. Also verify both voices directly.
+        single->gain = dual->gain = 0.4f;
         p.setActivePatchForTests (single);
         auto stSingle = renderNotes (p, { 60 }, 20);
         p.prepareToPlay (kSR, kBlk);
         p.setActivePatchForTests (dual);
         auto stDual = renderNotes (p, { 60 }, 20);
         check (stSingle.finite && stSingle.rms > 0.05f, "Classic single-layer produces audio");
+        check (p.getActiveVoiceCount() == 2, "Both layers remain active");
+        check (stDual.peak < 0.8f, "Layer comparison stays below limiting");
         check (stDual.finite && stDual.rms > stSingle.rms * 1.1f, "Multi-layer zones sharing choke group do not cut each other");
     }
 
@@ -822,6 +827,37 @@ int main()
         }
         check (p2.getUserSampleRoot() == 67, "State round-trip restores customRoot");
         tmpWav.deleteFile();
+    }
+
+    // Force the output stage above full scale with a loud stereo chord.
+    {
+        soju::SojuProcessor p;
+        p.prepareToPlay (kSR, kBlk);
+        auto patch = makeSinePatch();
+        patch->gain = 3.0f;
+        patch->zones.front().data.applyGain (1, 0, 44100, 0.25f);
+        p.setActivePatchForTests (patch);
+        setParam (p, "motion", 0.0f);
+        setParam (p, "echo", 0.0f);
+        setParam (p, "space", 0.0f);
+        juce::AudioBuffer<float> block (2, kBlk);
+        float peak = 0.0f, balanceError = 0.0f;
+        for (int b = 0; b < 75; ++b)
+        {
+            juce::MidiBuffer midi;
+            if (b == 0)
+                for (int note = 48; note < 72; note += 2)
+                    midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 127), 0);
+            p.processBlock (block, midi);
+            for (int i = 0; i < kBlk; ++i)
+            {
+                const float l = block.getSample (0, i), r = block.getSample (1, i);
+                peak = std::max (peak, std::abs (l));
+                if (b >= 20) balanceError = std::max (balanceError, std::abs (r - l * 0.25f));
+            }
+        }
+        check (peak > 0.79f && peak < 0.80001f, "Dense chord retains headroom after master gain");
+        check (balanceError < 0.0001f, "Output limiter preserves stereo balance");
     }
 
     std::printf ("\nResult: %d passed, %d failed\n", gPasses, gFails);

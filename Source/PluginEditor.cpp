@@ -1263,7 +1263,7 @@ void Panel::paintMeter (juce::Graphics& g)
         for (int i = 0; i < segs; ++i)
         {
             const bool lit = lvl >= (float) (i + 1) / (float) segs - 0.05f;
-            const juce::Colour c = i >= 8 ? juce::Colour (0xffff5c5c) : (i >= 6 ? juce::Colour (0xffffc857) : accent);
+            const juce::Colour c = i == segs - 1 ? juce::Colour (0xffff5c5c) : (i >= 6 ? juce::Colour (0xffffc857) : accent);
             g.setColour (lit ? c : juce::Colour (0xff1a1d26));
             g.fillRect (m.getX() + 6.0f + (float) i * sw, y, sw - 1.5f, 3.5f);
         }
