@@ -40,7 +40,9 @@ juce_add_plugin(soju
 target_sources(soju PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/Pack.cpp)
+    Source/Pack.cpp
+    Source/MicroFreakDsp.h
+    Source/PluginEntry.cpp)
 
 target_compile_definitions(soju PUBLIC
     JUCE_WEB_BROWSER=0
@@ -60,12 +62,38 @@ target_link_libraries(soju
 
 option(SOJU_TESTS "Build the offline render test" OFF)
 if(SOJU_TESTS)
+    add_library(soju_core STATIC
+        Source/PluginProcessor.cpp
+        Source/PluginEditor.cpp
+        Source/Pack.cpp
+        Source/MicroFreakDsp.h)
+    target_compile_definitions(soju_core PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_USE_FLAC=1
+        JUCE_DISPLAY_SPLASH_SCREEN=0)
+    target_link_libraries(soju_core
+        PUBLIC
+            juce::juce_audio_utils
+            juce::juce_dsp
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+
     juce_add_console_app(soju_render PRODUCT_NAME "soju_render")
-    target_sources(soju_render PRIVATE tests/render.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Pack.cpp)
-    target_compile_definitions(soju_render PRIVATE JUCE_USE_FLAC=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 SOJU_NO_PLUGIN_ENTRY=1)
-    target_link_libraries(soju_render PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
+    target_sources(soju_render PRIVATE tests/render.cpp)
+    target_compile_definitions(soju_render PRIVATE SOJU_NO_PLUGIN_ENTRY=1)
+    target_link_libraries(soju_render PRIVATE soju_core)
     juce_add_console_app(soju_rig PRODUCT_NAME "soju_rig")
-    target_sources(soju_rig PRIVATE tests/rig.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Pack.cpp)
-    target_compile_definitions(soju_rig PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_USE_FLAC=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 SOJU_NO_PLUGIN_ENTRY=1)
-    target_link_libraries(soju_rig PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
+    target_sources(soju_rig PRIVATE tests/rig.cpp)
+    target_compile_definitions(soju_rig PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 SOJU_NO_PLUGIN_ENTRY=1)
+    target_link_libraries(soju_rig PRIVATE soju_core)
+    juce_add_console_app(soju_tests PRODUCT_NAME "soju_tests")
+    target_sources(soju_tests PRIVATE tests/dsp_tests.cpp)
+    target_compile_definitions(soju_tests PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 SOJU_NO_PLUGIN_ENTRY=1)
+    target_link_libraries(soju_tests PRIVATE soju_core)
+    juce_add_console_app(soju_ui_snap PRODUCT_NAME "soju_ui_snap")
+    target_sources(soju_ui_snap PRIVATE tests/ui_snap.cpp)
+    target_compile_definitions(soju_ui_snap PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 SOJU_NO_PLUGIN_ENTRY=1)
+    target_link_libraries(soju_ui_snap PRIVATE soju_core)
 endif()

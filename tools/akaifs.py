@@ -12,14 +12,14 @@ import numpy as np
 from akai import dec, BLK
 
 VOLDIR = 0xCA
-FAT = 0x6FE
+FAT = 0x70A
 
 
 class AkaiFS:
     def __init__(self, path):
         self.f = open(path, 'rb')
         self.m = mmap.mmap(self.f.fileno(), 0, access=mmap.ACCESS_READ)
-        self.parts, self.base, self.fat = [], {}, {}
+        self.parts, self.base, self.fat, self.psize = [], {}, {}, {}
         off, letter = 0, 0
         while off + 3 * BLK < len(self.m) and letter < 26:
             size = struct.unpack('<H', self.m[off:off + 2])[0]
@@ -35,6 +35,7 @@ class AkaiFS:
                 vols.append(dict(name=dec(e[:12]).strip(), start=vstart, type=vtype, items=[]))
             self.base[name] = off
             self.fat[name] = off + FAT
+            self.psize[name] = size
             part = dict(name=name, volumes=vols, size=size)
             for v in vols:
                 v['items'] = self._voldir(part, v)
@@ -49,11 +50,13 @@ class AkaiFS:
         return w
 
     def _chain(self, part, start, nblocks):
-        out, b = [start], start
+        psize = self.psize.get(part, 0)
+        out, b, seen = [start], start, {start}
         while len(out) < nblocks:
             n = self._next(part, b)
-            if n is None or n == 0:
+            if n is None or n == 0 or (psize and n >= psize) or n in seen:
                 break
+            seen.add(n)
             out.append(n); b = n
         if len(out) < nblocks:          # broken / unwritten FAT: assume contiguous
             out = list(range(start, start + nblocks))
@@ -71,7 +74,7 @@ class AkaiFS:
             size = int.from_bytes(e[17:20], 'little')
             start = struct.unpack('<H', e[20:22])[0]
             kind = {0xF0: 'p', 0xF3: 's', 0x70: 'p', 0x73: 's'}.get(ftype)
-            if kind is None or size == 0 or start == 0 or start + (size + BLK - 1) // BLK > part['size']:
+            if kind is None or size == 0 or start == 0 or start >= part['size']:
                 continue
             items.append((kind, dec(e[:12]).strip(), start, size))
         return items
