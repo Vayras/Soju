@@ -92,6 +92,9 @@ struct Pack
     juce::StringArray categories() const;
 };
 
+void computeWavePreview (Patch& patch);
+bool tryAutoLoopZone (Zone& z);
+
 juce::File defaultPacksFolder();
 std::vector<juce::File> findPacks (const juce::File& root);
 

@@ -12,6 +12,89 @@ enum class CycMode : int { Env = 0, Run, Loop };
 enum class LfoShape : int { Sine = 0, Tri, Saw, Square, SampleHold, SlewRandom };
 enum class VoiceMode : int { Poly = 0, Para, Mono, Unison };
 enum class ArpMode : int { Up = 0, Order, Random, Pattern };
+enum class DriveMode : int { Warm = 0, Fold, Crush };
+enum class PlayDir : int { Forward = 0, Reverse, PingPong };
+
+// Lightweight per-voice stereo 12 dB/oct TPT State-Variable Filter (Andrew Simper / Cytomic topology)
+class VoiceSvf
+{
+public:
+    void reset() noexcept
+    {
+        ic1eq[0] = ic1eq[1] = 0.0f;
+        ic2eq[0] = ic2eq[1] = 0.0f;
+    }
+
+    void setParams (double sr, float cutoffHz, float q) noexcept
+    {
+        const float fc = std::clamp (cutoffHz, 20.0f, (float) (sr * 0.45));
+        const float g = std::tan (3.14159265358979323846f * fc / (float) sr);
+        const float k = 1.0f / std::max (0.5f, q);
+        a1 = 1.0f / (1.0f + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+    }
+
+    void process (float& l, float& r, FilterType type) noexcept
+    {
+        auto tick = [this, type] (float x, int ch) noexcept -> float
+        {
+            const float v3 = x - ic2eq[ch];
+            const float v1 = a1 * ic1eq[ch] + a2 * v3;
+            const float v2 = ic2eq[ch] + a2 * ic1eq[ch] + a3 * v3;
+            ic1eq[ch] = 2.0f * v1 - ic1eq[ch];
+            ic2eq[ch] = 2.0f * v2 - ic2eq[ch];
+            if (type == FilterType::LP) return v2;
+            if (type == FilterType::BP) return v1;
+            return x - (v1 + v2); // HP
+        };
+        l = tick (l, 0);
+        r = tick (r, 1);
+    }
+
+private:
+    float ic1eq[2] { 0.0f, 0.0f };
+    float ic2eq[2] { 0.0f, 0.0f };
+    float a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+};
+
+// MicroFreak character / waveshaper stage (Warm saturation, West-Coast wavefold, Bit/SR crush)
+inline void applyCharacterSample (float& l, float& r, float drive01, DriveMode mode,
+                                  float crushHold[2], int& crushCounter) noexcept
+{
+    const float d = std::clamp (drive01, 0.0f, 1.0f);
+    if (d <= 0.002f) return;
+
+    if (mode == DriveMode::Warm)
+    {
+        const float g = 1.0f + d * 6.0f;
+        const float norm = 1.0f / std::tanh (g);
+        l = std::tanh (l * g) * norm;
+        r = std::tanh (r * g) * norm;
+    }
+    else if (mode == DriveMode::Fold)
+    {
+        const float foldG = 1.0f + d * 4.5f;
+        const float fl = std::sin (l * foldG);
+        const float fr = std::sin (r * foldG);
+        const float wet = std::min (1.0f, d * 1.15f);
+        l = l * (1.0f - wet) + fl * wet;
+        r = r * (1.0f - wet) + fr * wet;
+    }
+    else // Crush
+    {
+        const int srDiv = 1 + (int) (d * 18.0f);
+        const float levels = std::pow (2.0f, 12.0f - d * 8.5f); // 12-bit down to ~3.5-bit
+        if (++crushCounter >= srDiv)
+        {
+            crushCounter = 0;
+            crushHold[0] = std::round (l * levels) / levels;
+            crushHold[1] = std::round (r * levels) / levels;
+        }
+        l = crushHold[0];
+        r = crushHold[1];
+    }
+}
 
 static constexpr int kModSources = 5;
 static constexpr int kModDests = 7;
@@ -408,6 +491,8 @@ public:
         float spice01 = 0.0f; // 0..1
         uint32_t diceSeed = 1;
         float bpm = 120.0f;
+        bool hostPlaying = false;
+        double ppqPos = 0.0;
     };
 
     void processBlock (int numSamples, const Settings& s, std::array<ArpEvent, kMaxEvents>& out, int& outCount) noexcept
@@ -415,13 +500,27 @@ public:
         if (numSamples <= 0) return;
         if (heldCount == 0)
         {
+            wasHostPlaying = s.hostPlaying;
+            lastPpq = s.ppqPos;
             releaseActive (0, out, outCount);
             return;
         }
 
         const double bpm = std::clamp ((double) s.bpm, 40.0, 240.0);
         const int rIdx = std::clamp (s.rateIdx, 0, 5);
-        const double stepSamples = std::max (64.0, (60.0 / bpm) * kArpRateBeats[rIdx] * sr);
+        const double stepBeats = kArpRateBeats[rIdx];
+        const double stepSamples = std::max (64.0, (60.0 / bpm) * stepBeats * sr);
+
+        // Lock arp grid to DAW bar 1 when host transport starts or rewinds
+        if (s.hostPlaying && (! wasHostPlaying || s.ppqPos < lastPpq - 0.01))
+        {
+            double frac = std::fmod (std::max (0.0, s.ppqPos), stepBeats);
+            const double remainBeats = frac < 1e-4 ? 0.0 : (stepBeats - frac);
+            samplesToNext = remainBeats * (60.0 / bpm) * sr;
+            stepIdx = (int) std::floor (std::max (0.0, s.ppqPos) / stepBeats + 0.001) & 1023;
+        }
+        wasHostPlaying = s.hostPlaying;
+        lastPpq = s.ppqPos;
 
         int cursor = 0;
         while (cursor < numSamples)
@@ -584,5 +683,7 @@ private:
     int ratchetNote = -1;
     int ratchetVel = 0;
     uint32_t rng = 0x2468ace1u;
+    bool wasHostPlaying = false;
+    double lastPpq = 0.0;
 };
 } // namespace soju

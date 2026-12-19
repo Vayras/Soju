@@ -402,6 +402,188 @@ int main()
         check (std::abs (sTilt.rms - sBase.rms) > 0.005f, "Classic TILT shapes tonal balance measurably");
     }
 
+    // 12. Per-voice POLY filter
+    std::printf ("12. Per-voice POLY filter\n");
+    {
+        soju::SojuProcessor pPara, pPoly;
+        pPara.prepareToPlay (kSR, kBlk);
+        pPoly.prepareToPlay (kSR, kBlk);
+        pPara.setActivePatchForTests (makeSinePatch (220.0, 44100));
+        pPoly.setActivePatchForTests (makeSinePatch (220.0, 44100));
+        for (auto* p : { &pPara, &pPoly })
+        {
+            setParam (*p, "tone", 35.0f);
+            setParam (*p, "mf_ftype", 0.0f);
+            setParam (*p, "mf_res", 65.0f);
+            setParam (*p, "mf_fenv", 75.0f);
+            setParam (*p, "attack", 5.0f);
+            setParam (*p, "release", 40.0f);
+        }
+        setParam (pPara, "mf_polyfilt", 0.0f);
+        setParam (pPoly, "mf_polyfilt", 1.0f);
+
+        auto renderStaggered = [] (soju::SojuProcessor& p) -> Stats
+        {
+            juce::AudioBuffer<float> blk (2, kBlk);
+            double sumSq = 0.0;
+            int totalSamples = 0;
+            Stats st;
+            for (int b = 0; b < 32; ++b)
+            {
+                juce::MidiBuffer m;
+                if (b == 0)  m.addEvent (juce::MidiMessage::noteOn (1, 55, (juce::uint8) 100), 0);
+                if (b == 12) m.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 0);
+                p.processBlock (blk, m);
+                for (int s = 0; s < kBlk; ++s)
+                {
+                    const float l = blk.getSample (0, s), r = blk.getSample (1, s);
+                    if (! std::isfinite (l) || ! std::isfinite (r)) st.finite = false;
+                    const float mv = 0.5f * (l + r);
+                    st.peak = std::max (st.peak, std::max (std::abs (l), std::abs (r)));
+                    sumSq += (double) mv * mv;
+                    ++totalSamples;
+                }
+            }
+            st.rms = totalSamples > 0 ? (float) std::sqrt (sumSq / (double) totalSamples) : 0.0f;
+            return st;
+        };
+
+        const auto sPara = renderStaggered (pPara);
+        const auto sPoly = renderStaggered (pPoly);
+        check (sPoly.finite && sPoly.rms > 0.005f, "POLY filter renders finite non-silent audio");
+        check (std::abs (sPoly.rms - sPara.rms) > 0.001f || std::abs (sPoly.peak - sPara.peak) > 0.005f,
+               "POLY per-voice filter differs from shared PARA filter");
+    }
+
+    // 13. Waveshaper Warm / Fold / Crush
+    std::printf ("13. Waveshaper Warm / Fold / Crush\n");
+    {
+        auto renderDrive = [] (float drive, float dmode) -> Stats
+        {
+            soju::SojuProcessor p;
+            p.prepareToPlay (kSR, kBlk);
+            p.setActivePatchForTests (makeSinePatch (220.0, 44100));
+            setParam (p, "mf_drive", drive);
+            setParam (p, "mf_dmode", dmode);
+            return renderNotes (p, { 60 }, 24);
+        };
+        const auto sClean = renderDrive (0.0f, 0.0f);
+        const char* names[3] = { "Warm", "Fold", "Crush" };
+        for (int dm = 0; dm < 3; ++dm)
+        {
+            const auto st = renderDrive (70.0f, (float) dm);
+            char msg[128];
+            std::snprintf (msg, sizeof (msg), "Drive mode '%s' at 70%% stays finite and alters audio (rms=%.3f zc=%d vs %.3f/%d)",
+                           names[dm], st.rms, st.zeroCrossings, sClean.rms, sClean.zeroCrossings);
+            check (st.finite && st.rms > 0.01f
+                   && (std::abs (st.rms - sClean.rms) > 0.005f || std::abs (st.zeroCrossings - sClean.zeroCrossings) > 5), msg);
+        }
+    }
+
+    // 14. Play direction: Forward / Reverse / Ping-Pong across Classic, Sample, Scan Grains
+    std::printf ("14. Play direction Forward / Reverse / Ping-Pong\n");
+    {
+        const int engines[3] = { 0, 1, 2 };
+        for (int eng : engines)
+        {
+            for (int pd = 1; pd <= 2; ++pd)
+            {
+                soju::SojuProcessor p;
+                p.prepareToPlay (kSR, kBlk);
+                p.setActivePatchForTests (makeSinePatch (220.0, 44100));
+                setParam (p, "mf_engine", (float) eng);
+                setParam (p, "mf_playdir", (float) pd);
+                auto st = renderNotes (p, { 60 }, 30);
+                char msg[128];
+                std::snprintf (msg, sizeof (msg), "Engine '%s' playDir=%d renders finite non-silent audio (rms=%.3f)",
+                               soju::kEngineNames[eng], pd, st.rms);
+                check (st.finite && st.rms > 0.005f, msg);
+            }
+        }
+    }
+
+    // 15. User sample drag-and-drop loader + state round-trip
+    std::printf ("15. User sample loader & state persistence\n");
+    {
+        auto tmpWav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("soju_user_sample_test.wav");
+        tmpWav.deleteFile();
+        {
+            juce::AudioBuffer<float> buf (2, 22050);
+            for (int i = 0; i < 22050; ++i)
+            {
+                const float s = 0.4f * std::sin (2.0 * juce::MathConstants<double>::pi * 330.0 * (double) i / kSR);
+                buf.setSample (0, i, s);
+                buf.setSample (1, i, s);
+            }
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (tmpWav), kSR, 2, 16, {}, 0));
+            w->writeFromAudioSampleBuffer (buf, 0, 22050);
+        }
+        soju::SojuProcessor p1, p2;
+        p1.prepareToPlay (kSR, kBlk);
+        const bool ok = p1.loadUserSample (tmpWav);
+        check (ok && p1.hasCustomSample(), "loadUserSample loads temp WAV cleanly");
+        juce::AudioBuffer<float> waitBlk (2, kBlk);
+        for (int i = 0; i < 60 && p1.isLoading(); ++i)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            juce::MidiBuffer m;
+            p1.processBlock (waitBlk, m);
+        }
+        auto st = renderNotes (p1, { 60 }, 24);
+        check (st.finite && st.rms > 0.01f, "Loaded user sample renders finite non-silent audio");
+
+        juce::MemoryBlock mb;
+        p1.getStateInformation (mb);
+        p2.prepareToPlay (kSR, kBlk);
+        p2.setStateInformation (mb.getData(), (int) mb.getSize());
+        check (p2.hasCustomSample() && p2.getCustomSamplePath() == tmpWav.getFullPathName(),
+               "State round-trip restores custom user sample path");
+        tmpWav.deleteFile();
+    }
+
+    // 16. Arp DAW transport lock
+    std::printf ("16. Arp DAW transport lock\n");
+    {
+        soju::SojuProcessor p;
+        TestHead head;
+        head.bpm = 120.0;
+        head.ppq = 0.0;
+        p.setPlayHead (&head);
+        p.prepareToPlay (kSR, kBlk);
+        p.setActivePatchForTests (makeSinePatch (220.0, 44100));
+        setParam (p, "mf_arp", 1.0f);
+        setParam (p, "mf_amode", 0.0f); // Up
+        setParam (p, "mf_arate", 3.0f); // 1/16 (0.25 ppq per step)
+
+        juce::AudioBuffer<float> blk (2, kBlk);
+        const double ppqPerBlock = (head.bpm / 60.0) * ((double) kBlk / kSR);
+        int maxStep = 0;
+        bool finite = true;
+        float rmsAcc = 0.0f;
+        for (int b = 0; b < 40; ++b)
+        {
+            head.ppq = (double) b * ppqPerBlock;
+            juce::MidiBuffer m;
+            if (b == 0)
+            {
+                m.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+                m.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 0);
+                m.addEvent (juce::MidiMessage::noteOn (1, 67, (juce::uint8) 100), 0);
+            }
+            p.processBlock (blk, m);
+            maxStep = std::max (maxStep, p.getArpStep());
+            for (int s = 0; s < kBlk; ++s)
+            {
+                const float l = blk.getSample (0, s), r = blk.getSample (1, s);
+                if (! std::isfinite (l) || ! std::isfinite (r)) finite = false;
+                rmsAcc += 0.25f * (l + r) * (l + r);
+            }
+        }
+        const float rms = std::sqrt (rmsAcc / (float) (40 * kBlk));
+        check (finite && rms > 0.01f && maxStep >= 1, "Arp DAW transport lock advances steps and renders cleanly");
+    }
+
     std::printf ("\nResult: %d passed, %d failed\n", gPasses, gFails);
     return gFails == 0 ? 0 : 1;
 }

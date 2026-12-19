@@ -46,6 +46,9 @@ struct Voice
     bool sampleLoopInit = false;
     int sLoopStart = 0, sLoopEnd = 0;
     double scanPos = 0.0;
+    int playDir = 1;           // +1 forward, -1 reverse (Ping-Pong toggles at boundaries)
+    int pingToggle = 0;        // alternates grain direction in granular Ping-Pong
+    VoiceSvf filter;           // optional per-voice 12 dB/oct SVF
     uint32_t rng = 0x9e3779b9u;
     bool active() const { return zone != nullptr; }
 };
@@ -88,15 +91,28 @@ public:
     void selectPatch (int index, bool applyDefaults = true);
     void stepPatch (int delta);
     bool isLoading() const { return loading.load(); }
+    bool loadUserSample (const juce::File& file);
+    bool hasCustomSample() const { return customSamplePath.isNotEmpty(); }
+    juce::String getCustomSamplePath() const { return customSamplePath; }
+
+    // user presets & A/B compare
+    static juce::File userPresetsFolder();
+    bool saveUserPreset (const juce::String& name);
+    bool loadUserPreset (const juce::File& file);
+    std::vector<juce::File> listUserPresets() const;
+    void switchAbSlot (int slot);
+    int currentAbSlot() const noexcept { return activeAbSlot; }
 
     // status / UI helpers
     bool syncOn() const { return pSync->load() > 0.5f; }
     float tempo() const { return hostBpm.load(); }
     bool tempoFromHost() const { return hostKnown.load(); }
+    void setInternalBpm (float bpm) { if (! hostKnown.load()) hostBpm.store (juce::jlimit (40.0f, 240.0f, bpm), std::memory_order_relaxed); }
     void toggleSync() { if (auto* p = params.getParameter ("sync")) p->setValueNotifyingHost (syncOn() ? 0.0f : 1.0f); }
     bool patchHasLoops() const { return loopsInPatch.load(); }
     bool isFreakActive() const;
     float getModSourceLevel (int s) const noexcept { return (s >= 0 && s < kModSources) ? uiModSrc[(size_t) s].load (std::memory_order_relaxed) : 0.0f; }
+    float getModDestOffset (int d) const noexcept { return (d >= 0 && d < kModDests) ? uiModDest[(size_t) d].load (std::memory_order_relaxed) : 0.0f; }
     int getArpStep() const noexcept { return uiArpStep.load (std::memory_order_relaxed); }
     float getPeakL() const noexcept { return uiPeakL.load (std::memory_order_relaxed); }
     float getPeakR() const noexcept { return uiPeakR.load (std::memory_order_relaxed); }
@@ -119,13 +135,21 @@ private:
     void stopNote (int note);
     void renderVoices (juce::AudioBuffer<float>&, int start, int num,
                        EngineMode engine, float modP1, float modP2, float modP3,
-                       float modPitchSemi, float glideSec, int octaveSemi, VoiceMode vmode);
+                       float modPitchSemi, float glideSec, int octaveSemi, VoiceMode vmode,
+                       PlayDir playDirMode, bool polyFilt, FilterType ftype,
+                       float baseCut, float fenvAmt, float modCutOct, float targetQ);
     void renderClassicVoice (Voice&, float* L, float* R, int num, bool sync, float host, float relS,
-                             float fineSemi, float modPitchSemi, int octaveSemi, double glideCoeff);
+                             float fineSemi, float modPitchSemi, int octaveSemi, double glideCoeff,
+                             PlayDir playDirMode, bool polyFilt, FilterType ftype,
+                             float baseCut, float fenvAmt, float modCutOct, float targetQ);
     void renderSampleVoice (Voice&, float* L, float* R, int num, float relS,
-                            float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff);
+                            float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff,
+                            PlayDir playDirMode, bool polyFilt, FilterType ftype,
+                            float baseCut, float fenvAmt, float modCutOct, float targetQ);
     void renderGranularVoice (Voice&, EngineMode engine, float* L, float* R, int num, float relS,
-                              float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff, float hostBpm);
+                              float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff, float hostBpm,
+                              PlayDir playDirMode, bool polyFilt, FilterType ftype,
+                              float baseCut, float fenvAmt, float modCutOct, float targetQ);
     Voice* pickVoice (int voiceHint = 0);
     int heldPhysicalNotes() const;
     void selectPackByName (const juce::String& packName, int patch);
@@ -134,6 +158,10 @@ private:
     std::vector<juce::File> packs;
     std::shared_ptr<Pack> pack;
     int patchIndex = 0;
+    juce::String customSamplePath;
+    juce::String customSampleName;
+    juce::MemoryBlock abSlot[2];
+    int activeAbSlot = 0;
 
     // patch hand-off between threads
     std::shared_ptr<const Patch> active, pending, retired;
@@ -161,10 +189,13 @@ private:
     Arpeggiator arp;
     bool prevArpOn = false;
     std::array<std::atomic<float>, kModSources> uiModSrc {};
+    std::array<std::atomic<float>, kModDests> uiModDest {};
     std::atomic<int> uiArpStep { 0 };
     std::atomic<float> uiPeakL { 0.0f }, uiPeakR { 0.0f }, uiPlayPos { -1.0f };
     std::atomic<int> uiActiveVoices { 0 };
     mutable juce::SpinLock swapLock;
+    float crushHold[2] { 0.0f, 0.0f };
+    int crushCounter = 0;
 
     // fx
     juce::dsp::StateVariableTPTFilter<float> hp, lp;
@@ -219,6 +250,10 @@ private:
     std::atomic<float>* pArpGate = nullptr;
     std::atomic<float>* pArpSpice = nullptr;
     std::atomic<float>* pArpDice = nullptr;
+    std::atomic<float>* pPolyFilt = nullptr;
+    std::atomic<float>* pDrive = nullptr;
+    std::atomic<float>* pDMode = nullptr;
+    std::atomic<float>* pPlayDir = nullptr;
     std::array<std::array<std::atomic<float>*, kModDests>, kModSources> pMod {};
 
     std::atomic<bool> loopsInPatch { false };

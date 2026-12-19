@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
+#include <set>
 
 namespace soju
 {
@@ -45,8 +46,60 @@ private:
     float dragStartVal = 0.0f;
 };
 
+// Inline Preset Search, Favorites & User Presets overlay
+class PresetBrowser : public juce::Component,
+                      private juce::ListBoxModel,
+                      private juce::TextEditor::Listener
+{
+public:
+    struct Entry
+    {
+        juce::String label, category;
+        int packIdx = -1, patchIdx = -1;
+        bool isUser = false, isFav = false;
+        juce::File userFile;
+    };
+
+    PresetBrowser (SojuProcessor&, std::set<juce::String>& favorites);
+    ~PresetBrowser() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseUp (const juce::MouseEvent&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    void setAccent (juce::Colour c);
+    void openWithFilter (int filterMode); // 0=ALL, 1=FAV, 2=USER
+    void rebuild();
+
+    std::function<void()> onDismiss;
+    std::function<void()> onFavoritesChanged;
+
+private:
+    int getNumRows() override { return (int) rows.size(); }
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override;
+    void listBoxItemClicked (int row, const juce::MouseEvent&) override;
+    void textEditorTextChanged (juce::TextEditor&) override { rebuild(); }
+    void textEditorEscapeKeyPressed (juce::TextEditor&) override { if (onDismiss) onDismiss(); }
+
+    SojuProcessor& proc;
+    std::set<juce::String>& favs;
+    juce::Colour accent { 0xffffb35c };
+    int filterMode = 0; // 0=ALL, 1=FAV, 2=USER
+    std::vector<Entry> rows;
+
+    juce::TextEditor search;
+    juce::ListBox list;
+    juce::Rectangle<int> allRect  { 12, 8, 52, 24 },
+                         favRect  { 68, 8, 58, 24 },
+                         userRect { 130, 8, 58, 24 },
+                         saveRect { 696, 8, 84, 24 },
+                         closeRect{ 786, 8, 54, 24 };
+};
+
 // Matte-black minimal Arturia-style workspace (always open at 880 x 520).
-class Panel : public juce::Component, private juce::Timer
+class Panel : public juce::Component,
+              public juce::FileDragAndDropTarget,
+              private juce::Timer
 {
 public:
     explicit Panel (SojuProcessor&);
@@ -54,26 +107,40 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void refresh();
 
+    // FileDragAndDropTarget
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override;
+    void fileDragExit (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray& files, int, int) override;
+
     void setTabForTests (int tab);
+    void setBrowserOpenForTests (bool open, int filterMode = 0);
 
     static constexpr int W = 880, H = 520;
 
 private:
     void timerCallback() override;
-    void showPatchMenu();
     void showPackMenu();
+    void toggleBrowser (int filterMode);
     void updateTabVisibility();
+    void loadFavorites();
+    void saveFavorites() const;
+    juce::String currentFavKey() const;
+    bool isCurrentFavorite() const;
+    void toggleCurrentFavorite();
     void setParamChoice (const char* id, int idx);
     int getParamChoice (const char* id) const;
     void setParamInt (const char* id, int val);
     int getParamInt (const char* id) const;
     void toggleBoolParam (const char* id);
     bool getBoolParam (const char* id) const;
+    void setParamValue (const char* id, float val);
     void setupKnob (juce::Slider& s, const char* paramId, double defaultVal, bool alwaysVisible);
     juce::String toneText() const;
     juce::String timeText (float sec) const;
@@ -90,6 +157,7 @@ private:
 
     SojuProcessor& proc;
     KnobLook look;
+    std::set<juce::String> favorites;
 
     // Upper deck always-visible knobs (declared before attachments so attachments destroy first)
     juce::Slider kP1, kP2, kP3;
@@ -98,35 +166,46 @@ private:
 
     // Lower deck tab knobs
     juce::Slider kCRise, kCFall, kCShape, kCAmt, kLRate;
-    juce::Slider kGlide, kVolume;
+    juce::Slider kDrive, kGlide, kVolume;
     juce::Slider kArpGate, kArpSpice;
     ModMatrixGrid matrixGrid;
+    PresetBrowser presetBrowser;
 
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> attachments;
 
     // Header hit regions
-    juce::Rectangle<int> packArea  { 90, 9, 174, 28 },
-                         prevArea  { 276, 9, 28, 28 },
-                         nameArea  { 308, 7, 254, 32 },
-                         nextArea  { 566, 9, 28, 28 },
-                         syncArea  { 652, 9, 130, 28 },
-                         meterArea { 792, 7, 74, 32 };
+    juce::Rectangle<int> packArea  { 84, 9, 144, 28 },
+                         prevArea  { 234, 9, 24, 28 },
+                         nameArea  { 262, 7, 236, 32 },
+                         nextArea  { 502, 9, 24, 28 },
+                         favArea   { 530, 9, 24, 28 },
+                         abARect   { 560, 9, 22, 28 },
+                         abBRect   { 585, 9, 22, 28 },
+                         syncArea  { 615, 9, 124, 28 },
+                         userArea  { 745, 9, 42, 28 },
+                         meterArea { 793, 7, 73, 32 };
 
-    bool hoverName = false, hoverPack = false, hoverSync = false;
+    enum class DragTarget { None, WaveScope, FilterScope, InternalBpm };
+    DragTarget dragTarget = DragTarget::None;
+    juce::Point<int> dragStartPt;
+    float dragStartA = 0.0f, dragStartB = 0.0f;
+
+    bool hoverName = false, hoverPack = false, hoverSync = false, fileDragOver = false;
     float shownTempo = 0.0f;
     float shownPeakL = 0.0f, shownPeakR = 0.0f;
     float shownModLvl[kModSources] {};
+    float shownModDest[kModDests] {};
     int shownVoices = 0, shownArpStep = -1, shownEngine = -1;
     bool shownSync = true, shownLoops = false;
     juce::String shownName;
 
-    // Cached waveform preview (updated on message thread in refresh())
     std::array<float, Patch::kWaveBins> waveBins {};
     float waveLoopS = -1.0f, waveLoopE = -1.0f;
     bool hasWave = false;
     float animPhase = 0.0f;
 
-    int activeTab = 0; // 0=Mod Matrix (default open), 1=Cyc Env & LFO, 2=Arp & Spice
+    int activeTab = 0; // 0=Mod Matrix, 1=Cyc Env & LFO, 2=Arp & Spice
+    bool browserOpen = false;
     uint32_t diceRng = 0x51a7beefu;
 };
 
@@ -138,6 +217,7 @@ public:
     void resized() override;
     void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff08080a)); }
     void setTabForTests (int tab);
+    void setBrowserOpenForTests (bool open, int filterMode = 0);
 
 private:
     SojuProcessor& proc;

@@ -71,6 +71,10 @@ int main()
     setP (proc, "mf_p1", 26.0f);
     setP (proc, "mf_p2", 58.0f);
     setP (proc, "mf_p3", 42.0f);
+    setP (proc, "mf_playdir", 2.0f); // Ping-Pong
+    setP (proc, "mf_polyfilt", 1.0f); // POLY filter
+    setP (proc, "mf_dmode", 1.0f); // Fold
+    setP (proc, "mf_drive", 38.0f);
     setP (proc, "mf_glide", 24.0f);
     setP (proc, "mf_ftype", 0.0f);
     setP (proc, "mf_res", 48.0f);
@@ -100,37 +104,20 @@ int main()
     }
 
     soju::SojuEditor ed (proc);
+    for (int i = 0; i < 4; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
 
     ed.setTabForTests (0);
-    saveSnap (ed, "/tmp/soju_arturia_matrix.png");
+    saveSnap (ed, "/tmp/soju_p4_matrix.png");
 
     ed.setTabForTests (1);
-    saveSnap (ed, "/tmp/soju_arturia_mod.png");
+    saveSnap (ed, "/tmp/soju_p4_mod.png");
 
     ed.setTabForTests (2);
-    saveSnap (ed, "/tmp/soju_arturia_arp.png");
+    saveSnap (ed, "/tmp/soju_p4_arp.png");
 
-    // Also render Classic mode showing START / FINE / TILT + dynamic matrix headers
-    setP (proc, "mf_engine", 0.0f);
-    setP (proc, "mf_p1", 32.0f);
-    setP (proc, "mf_p2", 62.0f);
-    setP (proc, "mf_p3", 73.0f);
-    ed.setTabForTests (0);
-    saveSnap (ed, "/tmp/soju_arturia_classic.png");
-
-    // Also render Bass Legends amber accent on default Matrix tab
-    if (blIdx >= 0 && blIdx != drIdx)
-    {
-        proc.selectPack (blIdx, 0, false);
-        for (int i = 0; i < 30; ++i)
-        {
-            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
-            juce::MidiBuffer m;
-            proc.processBlock (blk, m);
-        }
-        ed.setTabForTests (0);
-        saveSnap (ed, "/tmp/soju_arturia_amber.png");
-    }
+    ed.setBrowserOpenForTests (true, 0);
+    saveSnap (ed, "/tmp/soju_p4_browser.png");
 
     return 0;
 }

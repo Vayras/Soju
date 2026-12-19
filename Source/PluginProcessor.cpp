@@ -74,6 +74,14 @@ APVTS::ParameterLayout SojuProcessor::layout()
     l.add (pct ("mf_aspice", "Arp Spice", 0));
     l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "mf_adice", 1 }, "Arp Dice", 0, 9999, 1));
 
+    // Character / Waveshaper, Play Direction, and Per-Voice Filter
+    l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "mf_polyfilt", 1 }, "Poly Filter", false));
+    l.add (pct ("mf_drive", "Drive", 0));
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mf_dmode", 1 }, "Drive Mode",
+                                                         juce::StringArray { "Warm", "Fold", "Crush" }, 0));
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mf_playdir", 1 }, "Play Direction",
+                                                         juce::StringArray { "Forward", "Reverse", "Ping-Pong" }, 0));
+
     // 5x7 Mod Matrix
     for (int s = 0; s < kModSources; ++s)
         for (int d = 0; d < kModDests; ++d)
@@ -125,6 +133,10 @@ SojuProcessor::SojuProcessor()
     pArpGate  = params.getRawParameterValue ("mf_agate");
     pArpSpice = params.getRawParameterValue ("mf_aspice");
     pArpDice  = params.getRawParameterValue ("mf_adice");
+    pPolyFilt = params.getRawParameterValue ("mf_polyfilt");
+    pDrive    = params.getRawParameterValue ("mf_drive");
+    pDMode    = params.getRawParameterValue ("mf_dmode");
+    pPlayDir  = params.getRawParameterValue ("mf_playdir");
 
     for (int s = 0; s < kModSources; ++s)
         for (int d = 0; d < kModDests; ++d)
@@ -186,9 +198,106 @@ void SojuProcessor::rescanPacks()
 
 juce::String SojuProcessor::currentPatchName() const
 {
+    if (customSampleName.isNotEmpty())
+        return customSampleName;
     if (pack && patchIndex >= 0 && patchIndex < (int) pack->patches.size())
         return pack->patches[(size_t) patchIndex].name;
     return {};
+}
+
+juce::File SojuProcessor::userPresetsFolder()
+{
+    auto dir = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("soju").getChildFile ("Presets");
+    dir.createDirectory();
+    return dir;
+}
+
+bool SojuProcessor::saveUserPreset (const juce::String& name)
+{
+    const auto safe = juce::File::createLegalFileName (name.trim());
+    if (safe.isEmpty()) return false;
+    juce::MemoryBlock mb;
+    getStateInformation (mb);
+    auto file = userPresetsFolder().getChildFile (safe + ".sojupreset");
+    return file.replaceWithData (mb.getData(), mb.getSize());
+}
+
+bool SojuProcessor::loadUserPreset (const juce::File& file)
+{
+    if (! file.existsAsFile()) return false;
+    juce::MemoryBlock mb;
+    if (! file.loadFileAsData (mb) || mb.getSize() == 0) return false;
+    setStateInformation (mb.getData(), (int) mb.getSize());
+    return true;
+}
+
+std::vector<juce::File> SojuProcessor::listUserPresets() const
+{
+    std::vector<juce::File> out;
+    auto dir = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("soju").getChildFile ("Presets");
+    if (! dir.isDirectory()) return out;
+    for (auto& f : dir.findChildFiles (juce::File::findFiles, false, "*.sojupreset"))
+        out.push_back (f);
+    std::sort (out.begin(), out.end(), [] (const auto& a, const auto& b) { return a.getFileName().compareNatural (b.getFileName()) < 0; });
+    return out;
+}
+
+void SojuProcessor::switchAbSlot (int slot)
+{
+    const int target = juce::jlimit (0, 1, slot);
+    if (target == activeAbSlot) return;
+    getStateInformation (abSlot[activeAbSlot]);
+    activeAbSlot = target;
+    if (abSlot[activeAbSlot].getSize() == 0)
+        abSlot[activeAbSlot] = abSlot[1 - target];
+    else
+        setStateInformation (abSlot[activeAbSlot].getData(), (int) abSlot[activeAbSlot].getSize());
+}
+
+bool SojuProcessor::loadUserSample (const juce::File& file)
+{
+    if (! file.existsAsFile()) return false;
+    customSamplePath = file.getFullPathName();
+    customSampleName = file.getFileNameWithoutExtension();
+    loading = true;
+    applyDefaultsOnLoad = false;
+    loader.removeAllJobs (false, 0);
+    loader.addJob ([this, file]
+    {
+        std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (file));
+        if (r == nullptr || r->lengthInSamples <= 16)
+        {
+            notifyLoaded = true;
+            return;
+        }
+        const int maxLen = (int) juce::jmin<juce::int64> (r->lengthInSamples, 44100 * 30); // cap 30 s
+        const int ch = (int) juce::jmin (2u, r->numChannels);
+        auto patch = std::make_shared<Patch>();
+        patch->name = file.getFileNameWithoutExtension();
+        patch->category = "USER SAMPLE";
+        patch->gain = 0.9f;
+        patch->velocity = 0.6f;
+
+        Zone z;
+        z.sampleRate = r->sampleRate;
+        z.root = 60; z.lo = 0; z.hi = 127; z.vlo = 0; z.vhi = 127;
+        z.data.setSize (ch, maxLen);
+        r->read (&z.data, 0, maxLen, 0, true, ch > 1);
+        tryAutoLoopZone (z);
+        patch->zones.push_back (std::move (z));
+        patch->buildKeymap();
+        computeWavePreview (*patch);
+
+        std::shared_ptr<const Patch> oldPending;
+        {
+            const juce::SpinLock::ScopedLockType sl (swapLock);
+            oldPending = std::move (pending);
+            pending = std::move (patch);
+            hasPending.store (true, std::memory_order_release);
+        }
+    });
+    if (onPatchChanged) onPatchChanged();
+    return true;
 }
 
 void SojuProcessor::setActivePatchForTests (std::shared_ptr<const Patch> p)
@@ -221,6 +330,8 @@ void SojuProcessor::selectPatch (int index, bool applyDefaults)
 {
     if (! pack || pack->patches.empty())
         return;
+    customSamplePath.clear();
+    customSampleName.clear();
     patchIndex = juce::jlimit (0, (int) pack->patches.size() - 1, index);
     loading = true;
     applyDefaultsOnLoad = applyDefaults;
@@ -303,6 +414,8 @@ void SojuProcessor::prepareToPlay (double sampleRate, int block)
     delayWrite = 0;
     fbState[0] = fbState[1] = 0;
     tiltState[0] = tiltState[1] = 0;
+    crushHold[0] = crushHold[1] = 0;
+    crushCounter = 0;
 
     cutoff.reset (sr, 0.025); cutoff.setCurrentAndTargetValue (toneHz (*pTone));
     echoWet.reset (sr, 0.04); echoWet.setCurrentAndTargetValue (*pEcho / 100.0f * 0.45f);
@@ -526,12 +639,25 @@ void SojuProcessor::startVoice (int note, int vel, int sampleOffset, bool legato
             v->xpose = active->mapShift[note & 127];
             const bool looped = z->loopEnd > z->loopStart && z->loopStart >= 0;
             const auto engMode = (EngineMode) juce::jlimit (0, 4, (int) std::round (pEngine->load()));
+            const auto dirMode = (PlayDir) juce::jlimit (0, 2, (int) std::round (pPlayDir->load()));
+            const int zlen = z->data.getNumSamples();
             int startFrame = 0;
-            if (engMode == EngineMode::Classic && curModP1 > 0.002f)
+            if (dirMode == PlayDir::Reverse)
             {
-                const int maxStart = juce::jmax (0, looped ? z->loopStart : (z->data.getNumSamples() - 17));
-                startFrame = juce::jlimit (0, maxStart, (int) (curModP1 * 0.75f * (float) maxStart));
+                startFrame = juce::jmax (0, (looped ? z->loopEnd : (zlen - 2)));
+                v->playDir = -1;
             }
+            else
+            {
+                if (engMode == EngineMode::Classic && curModP1 > 0.002f)
+                {
+                    const int maxStart = juce::jmax (0, looped ? z->loopStart : (zlen - 17));
+                    startFrame = juce::jlimit (0, maxStart, (int) (curModP1 * 0.75f * (float) maxStart));
+                }
+                v->playDir = 1;
+            }
+            v->pingToggle = 0;
+            v->filter.reset();
             v->pos = (double) startFrame;
             v->vt = (double) startFrame;
             v->vtEnded = false;
@@ -640,7 +766,9 @@ static inline void readZoneHermite (const float* c0, const float* c1, int len, b
 }
 
 void SojuProcessor::renderClassicVoice (Voice& v, float* L, float* R, int num, bool sync, float host, float relS,
-                                        float fineSemi, float modPitchSemi, int octaveSemi, double glideCoeff)
+                                        float fineSemi, float modPitchSemi, int octaveSemi, double glideCoeff,
+                                        PlayDir playDirMode, bool polyFilt, FilterType ftype,
+                                        float baseCut, float fenvAmt, float modCutOct, float targetQ)
 {
     const Zone& z = *v.zone;
     const int len = z.data.getNumSamples();
@@ -671,10 +799,17 @@ void SojuProcessor::renderClassicVoice (Voice& v, float* L, float* R, int num, b
         return i < len ? d[i] : 0.0f;
     };
 
+    if (polyFilt)
+    {
+        const float vc = juce::jlimit (20.0f, (float) (sr * 0.45), baseCut * std::pow (2.0f, fenvAmt * v.lastEnv * 4.5f + modCutOct));
+        v.filter.setParams (sr, vc, targetQ);
+    }
+
     const bool synced = sync && z.bpm > 0 && z.beats > 0 && host > 20.0f;
-    const bool stretch = synced || v.keep;
+    const bool stretch = (synced || v.keep) && playDirMode == PlayDir::Forward;
     if (! stretch)
     {
+        const int dirSign = (playDirMode == PlayDir::Reverse) ? -1 : v.playDir;
         for (int s = 0; s < num; ++s)
         {
             const float envVal = v.env.getNextSample();
@@ -682,15 +817,40 @@ void SojuProcessor::renderClassicVoice (Voice& v, float* L, float* R, int num, b
             const float e = envVal * v.gain * v.stealFade;
             float l, r;
             readZoneHermite (c0, c1, len, loop, ls, ll, le, v.pos, l, r);
+            if (polyFilt) v.filter.process (l, r, ftype);
             L[s] += l * e * v.panL;
             R[s] += r * e * v.panR;
-            v.pos += v.inc;
+            v.pos += v.inc * (double) dirSign;
             if (v.stealStep > 0.0f)
             {
                 v.stealFade -= v.stealStep;
                 if (v.stealFade <= 0.0f) { v.zone = nullptr; break; }
             }
-            if (loop) { while (v.pos > le + 1) v.pos -= ll; }
+            if (loop)
+            {
+                if (playDirMode == PlayDir::PingPong)
+                {
+                    if (v.pos >= (double) le)      { v.pos = (double) le; v.playDir = -1; }
+                    else if (v.pos <= (double) ls) { v.pos = (double) ls; v.playDir = 1; }
+                }
+                else if (playDirMode == PlayDir::Reverse)
+                {
+                    while (v.pos < (double) ls) v.pos += ll;
+                }
+                else
+                {
+                    while (v.pos > le + 1) v.pos -= ll;
+                }
+            }
+            else if (playDirMode == PlayDir::Reverse)
+            {
+                if (v.pos < 0.0) { v.zone = nullptr; break; }
+            }
+            else if (playDirMode == PlayDir::PingPong)
+            {
+                if (v.pos >= len - 1) { v.pos = (double) (len - 1); v.playDir = -1; }
+                else if (v.pos <= 0.0) { v.pos = 0.0; v.playDir = 1; }
+            }
             else if (v.pos >= len) { v.zone = nullptr; break; }
             if (! v.env.isActive()) { v.zone = nullptr; break; }
         }
@@ -869,6 +1029,7 @@ void SojuProcessor::renderClassicVoice (Voice& v, float* L, float* R, int num, b
             }
         }
 
+        if (polyFilt) v.filter.process (l, r, ftype);
         L[s] += l * e * v.panL;
         R[s] += r * e * v.panR;
         if (! v.vtEnded)
@@ -890,7 +1051,9 @@ void SojuProcessor::renderClassicVoice (Voice& v, float* L, float* R, int num, b
 }
 
 void SojuProcessor::renderSampleVoice (Voice& v, float* L, float* R, int num, float relS,
-                                       float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff)
+                                       float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff,
+                                       PlayDir playDirMode, bool polyFilt, FilterType ftype,
+                                       float baseCut, float fenvAmt, float modCutOct, float targetQ)
 {
     const Zone& z = *v.zone;
     const int len = z.data.getNumSamples();
@@ -907,7 +1070,8 @@ void SojuProcessor::renderSampleVoice (Voice& v, float* L, float* R, int num, fl
 
     if (! v.sampleLoopInit)
     {
-        v.pos = (double) startFrame;
+        v.pos = (playDirMode == PlayDir::Reverse) ? (double) endFrame : (double) startFrame;
+        v.playDir = (playDirMode == PlayDir::Reverse) ? -1 : 1;
         v.sampleLoopInit = true;
     }
 
@@ -925,9 +1089,16 @@ void SojuProcessor::renderSampleVoice (Voice& v, float* L, float* R, int num, fl
         if (std::abs (p.release - relS) > 1e-5f) { p.release = relS; v.env.setParameters (p); }
     }
 
+    if (polyFilt)
+    {
+        const float vc = juce::jlimit (20.0f, (float) (sr * 0.45), baseCut * std::pow (2.0f, fenvAmt * v.lastEnv * 4.5f + modCutOct));
+        v.filter.setParams (sr, vc, targetQ);
+    }
+
     for (int s = 0; s < num; ++s)
     {
         if (v.pos < startFrame) v.pos = (double) startFrame;
+        if (v.pos > endFrame)   v.pos = (double) endFrame;
         const float envVal = v.env.getNextSample();
         v.lastEnv = envVal;
         const float e = envVal * v.gain * v.stealFade;
@@ -935,11 +1106,10 @@ void SojuProcessor::renderSampleVoice (Voice& v, float* L, float* R, int num, fl
         float l, r;
         readZoneHermite (c0, c1, len, false, 0, len, len - 1, v.pos, l, r);
 
-        // Soft edge fade or seamless wrap crossfade at slice boundaries
         float winGain = 1.0f;
         const double distEnd = (double) endFrame - v.pos;
         const double distStart = v.pos - (double) startFrame;
-        if (doLoop && distEnd < fadeLen)
+        if (doLoop && playDirMode == PlayDir::Forward && distEnd < fadeLen)
         {
             const float a = (float) juce::jlimit (0.0, 1.0, 1.0 - distEnd / (double) fadeLen);
             double wrapP = juce::jlimit (0.0, (double) (len - 1), (double) startFrame + ((double) fadeLen - distEnd));
@@ -954,15 +1124,31 @@ void SojuProcessor::renderSampleVoice (Voice& v, float* L, float* R, int num, fl
             if (distEnd < fadeLen) winGain *= (float) juce::jlimit (0.0, 1.0, distEnd / (double) fadeLen);
         }
 
-        L[s] += l * winGain * e * v.panL;
-        R[s] += r * winGain * e * v.panR;
-        v.pos += v.inc;
+        l *= winGain; r *= winGain;
+        if (polyFilt) v.filter.process (l, r, ftype);
+        L[s] += l * e * v.panL;
+        R[s] += r * e * v.panR;
+        const int dirSign = (playDirMode == PlayDir::Reverse) ? -1 : v.playDir;
+        v.pos += v.inc * (double) dirSign;
 
-        if (doLoop)
+        if (playDirMode == PlayDir::PingPong)
         {
-            if (v.pos >= (double) endFrame) v.pos = (double) startFrame + std::fmod (v.pos - (double) endFrame, (double) juce::jmax (1, winLen));
+            if (v.pos >= (double) endFrame)        { v.pos = (double) endFrame; v.playDir = -1; }
+            else if (v.pos <= (double) startFrame) { v.pos = (double) startFrame; v.playDir = 1; }
         }
-        else if (v.pos >= (double) endFrame)
+        else if (doLoop)
+        {
+            if (playDirMode == PlayDir::Reverse)
+            {
+                if (v.pos <= (double) startFrame) v.pos = (double) endFrame - std::fmod ((double) startFrame - v.pos, (double) juce::jmax (1, winLen));
+            }
+            else if (v.pos >= (double) endFrame)
+            {
+                v.pos = (double) startFrame + std::fmod (v.pos - (double) endFrame, (double) juce::jmax (1, winLen));
+            }
+        }
+        else if ((playDirMode == PlayDir::Reverse && v.pos <= (double) startFrame)
+                 || (playDirMode == PlayDir::Forward && v.pos >= (double) endFrame))
         {
             v.zone = nullptr;
             break;
@@ -977,7 +1163,9 @@ void SojuProcessor::renderSampleVoice (Voice& v, float* L, float* R, int num, fl
 }
 
 void SojuProcessor::renderGranularVoice (Voice& v, EngineMode engine, float* L, float* R, int num, float relS,
-                                         float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff, float bpm)
+                                         float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff, float bpm,
+                                         PlayDir playDirMode, bool polyFilt, FilterType ftype,
+                                         float baseCut, float fenvAmt, float modCutOct, float targetQ)
 {
     const Zone& z = *v.zone;
     const int len = z.data.getNumSamples();
@@ -1022,6 +1210,12 @@ void SojuProcessor::renderGranularVoice (Voice& v, EngineMode engine, float* L, 
         interval = juce::jmax (64, (int) (sr / juce::jlimit (1.5, 40.0, hz)));
         grainLen = juce::jmax (128, (int) ((float) interval * (0.35f + p3 * 0.9f)));
         normGain = 0.9f;
+    }
+
+    if (polyFilt)
+    {
+        const float vc = juce::jlimit (20.0f, (float) (sr * 0.45), baseCut * std::pow (2.0f, fenvAmt * v.lastEnv * 4.5f + modCutOct));
+        v.filter.setParams (sr, vc, targetQ);
     }
 
     const double basePos = (double) juce::jlimit (0, len - 1, (int) (p1 * (float) (len - 1)));
@@ -1070,7 +1264,8 @@ void SojuProcessor::renderGranularVoice (Voice& v, EngineMode engine, float* L, 
             v.glen[slot] = grainLen;
             v.gpanL[slot] = pan > 0.0f ? 1.0f - pan : 1.0f;
             v.gpanR[slot] = pan < 0.0f ? 1.0f + pan : 1.0f;
-            v.gpitch[slot] = pmul;
+            v.gpitch[slot] = (playDirMode == PlayDir::Reverse) ? -pmul
+                           : (playDirMode == PlayDir::PingPong ? (((v.pingToggle++ & 1) != 0) ? -pmul : pmul) : pmul);
             v.gon[slot] = true;
             v.gcount = interval;
         }
@@ -1113,6 +1308,7 @@ void SojuProcessor::renderGranularVoice (Voice& v, EngineMode engine, float* L, 
             if (++v.gage[g] >= gL) v.gon[g] = false;
         }
 
+        if (polyFilt) v.filter.process (l, r, ftype);
         L[s] += l * e * v.panL;
         R[s] += r * e * v.panR;
         if (v.stealStep > 0.0f)
@@ -1126,7 +1322,9 @@ void SojuProcessor::renderGranularVoice (Voice& v, EngineMode engine, float* L, 
 
 void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int num,
                                   EngineMode engine, float modP1, float modP2, float modP3,
-                                  float modPitchSemi, float glideSec, int octaveSemi, VoiceMode vmode)
+                                  float modPitchSemi, float glideSec, int octaveSemi, VoiceMode vmode,
+                                  PlayDir playDirMode, bool polyFilt, FilterType ftype,
+                                  float baseCut, float fenvAmt, float modCutOct, float targetQ)
 {
     if (num <= 0) return;
     auto* L = out.getWritePointer (0, start);
@@ -1143,15 +1341,18 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
         switch (engine)
         {
             case EngineMode::Classic:
-                renderClassicVoice (v, L, R, num, sync, host, relS, (modP2 - 0.5f) * 2.0f, modPitchSemi, octaveSemi, glideCoeff);
+                renderClassicVoice (v, L, R, num, sync, host, relS, (modP2 - 0.5f) * 2.0f, modPitchSemi, octaveSemi, glideCoeff,
+                                    playDirMode, polyFilt, ftype, baseCut, fenvAmt, modCutOct, targetQ);
                 break;
             case EngineMode::Sample:
-                renderSampleVoice (v, L, R, num, relS, modP1, modP2, modP3, modPitchSemi, octaveSemi, glideCoeff);
+                renderSampleVoice (v, L, R, num, relS, modP1, modP2, modP3, modPitchSemi, octaveSemi, glideCoeff,
+                                   playDirMode, polyFilt, ftype, baseCut, fenvAmt, modCutOct, targetQ);
                 break;
             case EngineMode::ScanGrains:
             case EngineMode::CloudGrains:
             case EngineMode::HitGrains:
-                renderGranularVoice (v, engine, L, R, num, relS, modP1, modP2, modP3, modPitchSemi, octaveSemi, glideCoeff, host);
+                renderGranularVoice (v, engine, L, R, num, relS, modP1, modP2, modP3, modPitchSemi, octaveSemi, glideCoeff, host,
+                                     playDirMode, polyFilt, ftype, baseCut, fenvAmt, modCutOct, targetQ);
                 break;
         }
     }
@@ -1182,11 +1383,17 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         }
     }
 
+    bool hostPlayingNow = false;
+    double hostPpqNow = 0.0;
     {
         bool known = false;
         if (auto* ph = getPlayHead())
             if (auto pos = ph->getPosition())
+            {
                 if (auto bpm = pos->getBpm()) { hostBpm = (float) *bpm; known = true; }
+                hostPlayingNow = pos->getIsPlaying();
+                if (auto ppq = pos->getPpqPosition()) hostPpqNow = *ppq;
+            }
         hostKnown = known;
     }
 
@@ -1216,6 +1423,8 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     for (int s = 0; s < kModSources; ++s)
         for (int d = 0; d < kModDests; ++d)
             dest[d] += srcVals[s] * (pMod[(size_t) s][(size_t) d]->load() / 100.0f);
+    for (int d = 0; d < kModDests; ++d)
+        uiModDest[(size_t) d].store (dest[d], std::memory_order_relaxed);
 
     const auto engine = (EngineMode) juce::jlimit (0, 4, (int) std::round (pEngine->load()));
     const float modP1 = juce::jlimit (0.0f, 1.0f, pP1->load() / 100.0f + dest[1]);
@@ -1226,6 +1435,14 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     const auto vmode = (VoiceMode) juce::jlimit (0, 3, (int) std::round (pVMode->load()));
     const float glideSec = glideTimeSec (pGlide->load() / 100.0f);
     const int octaveSemi = juce::jlimit (-2, 2, (int) std::round (pOct->load())) * 12;
+    const auto playDirMode = (PlayDir) juce::jlimit (0, 2, (int) std::round (pPlayDir->load()));
+    const bool polyFilt = pPolyFilt->load() > 0.5f;
+    const auto ftype = (FilterType) juce::jlimit (0, 2, (int) std::round (pFType->load()));
+    const float baseCut = toneHz (*pTone);
+    const float fenvAmt = pFEnv->load() / 100.0f;
+    const float modCutOct = dest[4] * 5.0f;
+    const float resNorm = juce::jlimit (0.0f, 1.0f, pRes->load() / 100.0f + dest[5]);
+    const float targetQ = 0.707f + resNorm * resNorm * 8.3f;
 
     // ---- Handle MIDI + Arpeggiator ----
     const bool arpOn = pArpOn->load() > 0.5f;
@@ -1247,7 +1464,12 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     {
         const auto msg = m.getMessage();
         const int at = juce::jlimit (0, n, m.samplePosition);
-        if (at > done && ! arpOn) { renderVoices (buffer, done, at - done, engine, modP1, modP2, modP3, modPitchSemi, glideSec, octaveSemi, vmode); done = at; }
+        if (at > done && ! arpOn)
+        {
+            renderVoices (buffer, done, at - done, engine, modP1, modP2, modP3, modPitchSemi, glideSec, octaveSemi, vmode,
+                          playDirMode, polyFilt, ftype, baseCut, fenvAmt, modCutOct, targetQ);
+            done = at;
+        }
         if (msg.isNoteOn()) handleNoteOn (msg.getNoteNumber(), msg.getVelocity(), at);
         else if (msg.isNoteOff()) handleNoteOff (msg.getNoteNumber());
         else if (msg.isSustainPedalOn()) sustainPedal = true;
@@ -1275,6 +1497,8 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         as.spice01 = juce::jlimit (0.0f, 1.0f, pArpSpice->load() / 100.0f);
         as.diceSeed = (uint32_t) juce::jlimit (0, 9999, (int) std::round (pArpDice->load()));
         as.bpm = hostBpm.load();
+        as.hostPlaying = hostPlayingNow;
+        as.ppqPos = hostPpqNow;
         arp.processBlock (n, as, arpEvents, arpEvCount);
         uiArpStep.store (arp.currentStep(), std::memory_order_relaxed);
     }
@@ -1287,7 +1511,8 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             const int at = juce::jlimit (done, n, ev.sampleOffset);
             if (at > done)
             {
-                renderVoices (buffer, done, at - done, engine, modP1, modP2, modP3, modPitchSemi, glideSec, octaveSemi, vmode);
+                renderVoices (buffer, done, at - done, engine, modP1, modP2, modP3, modPitchSemi, glideSec, octaveSemi, vmode,
+                              playDirMode, polyFilt, ftype, baseCut, fenvAmt, modCutOct, targetQ);
                 done = at;
             }
             if (ev.isNoteOn) startVoice (ev.note, ev.velocity, at, false);
@@ -1296,7 +1521,8 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     }
 
     if (done < n)
-        renderVoices (buffer, done, n - done, engine, modP1, modP2, modP3, modPitchSemi, glideSec, octaveSemi, vmode);
+        renderVoices (buffer, done, n - done, engine, modP1, modP2, modP3, modPitchSemi, glideSec, octaveSemi, vmode,
+                      playDirMode, polyFilt, ftype, baseCut, fenvAmt, modCutOct, targetQ);
 
     // ---- fx ----
     juce::dsp::AudioBlock<float> block (buffer);
@@ -1327,27 +1553,33 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         tiltSmooth.skip (n);
     }
 
-    // MicroFreak 12 dB/oct SVF filter (LP / BP / HP + Resonance + Env Amt + Mod Matrix)
-    const auto ftype = (FilterType) juce::jlimit (0, 2, (int) std::round (pFType->load()));
-    if (ftype != lastFilterType)
+    // Character / Waveshaper stage (Warm / Fold / Crush — zero CPU when drive == 0)
+    const float drive01 = juce::jlimit (0.0f, 1.0f, pDrive->load() / 100.0f);
+    if (drive01 > 0.002f)
     {
-        lastFilterType = ftype;
-        if (ftype == FilterType::LP) lp.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
-        else if (ftype == FilterType::BP) lp.setType (juce::dsp::StateVariableTPTFilterType::bandpass);
-        else lp.setType (juce::dsp::StateVariableTPTFilterType::highpass);
+        const auto dmode = (DriveMode) juce::jlimit (0, 2, (int) std::round (pDMode->load()));
+        auto* d0 = buffer.getWritePointer (0);
+        auto* d1 = buffer.getWritePointer (1);
+        for (int s = 0; s < n; ++s)
+            applyCharacterSample (d0[s], d1[s], drive01, dmode, crushHold, crushCounter);
     }
 
-    const float baseCut = toneHz (*pTone);
-    const float envOct = (pFEnv->load() / 100.0f) * envPeak * 4.5f;
-    const float modOct = dest[4] * 5.0f;
-    const float targetCut = juce::jlimit (20.0f, (float) (sr * 0.45), baseCut * std::pow (2.0f, envOct + modOct));
-    cutoff.setTargetValue (targetCut);
-
-    const float resNorm = juce::jlimit (0.0f, 1.0f, pRes->load() / 100.0f + dest[5]);
-    const float targetQ = 0.707f + resNorm * resNorm * 8.3f;
-    resSmooth.setTargetValue (targetQ);
-    const bool applyDrive = targetQ > 2.2f;
+    // Shared paraphonic 12 dB/oct SVF filter (bypassed when per-voice POLY filter is enabled)
+    if (! polyFilt)
     {
+        if (ftype != lastFilterType)
+        {
+            lastFilterType = ftype;
+            if (ftype == FilterType::LP) lp.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
+            else if (ftype == FilterType::BP) lp.setType (juce::dsp::StateVariableTPTFilterType::bandpass);
+            else lp.setType (juce::dsp::StateVariableTPTFilterType::highpass);
+        }
+
+        const float envOct = fenvAmt * envPeak * 4.5f;
+        const float targetCut = juce::jlimit (20.0f, (float) (sr * 0.45), baseCut * std::pow (2.0f, envOct + modCutOct));
+        cutoff.setTargetValue (targetCut);
+        resSmooth.setTargetValue (targetQ);
+        const bool applyDrive = targetQ > 2.2f;
         auto* d0 = buffer.getWritePointer (0);
         auto* d1 = buffer.getWritePointer (1);
         for (int s = 0; s < n; ++s)
@@ -1535,6 +1767,7 @@ void SojuProcessor::getStateInformation (juce::MemoryBlock& dest)
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     if (pack) xml->setAttribute ("pack", pack->folder.getFileName());
     xml->setAttribute ("patch", patchIndex);
+    if (customSamplePath.isNotEmpty()) xml->setAttribute ("customSample", customSamplePath);
     copyXmlToBinary (*xml, dest);
 }
 
@@ -1559,6 +1792,23 @@ void SojuProcessor::setStateInformation (const void* data, int size)
     params.replaceState (juce::ValueTree::fromXml (*xml));
     const auto packName = xml->getStringAttribute ("pack");
     const int patch = xml->getIntAttribute ("patch", 0);
+    const auto customPath = xml->getStringAttribute ("customSample");
+    if (customPath.isNotEmpty())
+    {
+        auto f = juce::File (customPath);
+        if (f.existsAsFile())
+        {
+            auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+            if (mm == nullptr || mm->isThisTheMessageThread())
+                loadUserSample (f);
+            else
+            {
+                auto alive = aliveFlag;
+                juce::MessageManager::callAsync ([this, alive, f] { if (alive->load (std::memory_order_acquire)) loadUserSample (f); });
+            }
+            return;
+        }
+    }
     if (packName.isEmpty())
         return;
 
