@@ -29,7 +29,7 @@ public:
     {
         const float fc = std::clamp (cutoffHz, 20.0f, (float) (sr * 0.45));
         const float g = std::tan (3.14159265358979323846f * fc / (float) sr);
-        const float k = 1.0f / std::max (0.5f, q);
+        k = 1.0f / std::max (0.5f, q);
         a1 = 1.0f / (1.0f + g * (g + k));
         a2 = g * a1;
         a3 = g * a2;
@@ -46,7 +46,7 @@ public:
             ic2eq[ch] = 2.0f * v2 - ic2eq[ch];
             if (type == FilterType::LP) return v2;
             if (type == FilterType::BP) return v1;
-            return x - (v1 + v2); // HP
+            return x - k * v1 - v2; // Cytomic TPT SVF HP
         };
         l = tick (l, 0);
         r = tick (r, 1);
@@ -55,6 +55,7 @@ public:
 private:
     float ic1eq[2] { 0.0f, 0.0f };
     float ic2eq[2] { 0.0f, 0.0f };
+    float k = 1.41421356f;
     float a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
 };
 
@@ -69,8 +70,9 @@ inline void applyCharacterSample (float& l, float& r, float drive01, DriveMode m
     {
         const float g = 1.0f + d * 6.0f;
         const float norm = 1.0f / std::tanh (g);
-        l = std::tanh (l * g) * norm;
-        r = std::tanh (r * g) * norm;
+        const float comp = 1.0f / (1.0f + 0.55f * d);
+        l = std::tanh (l * g) * norm * comp;
+        r = std::tanh (r * g) * norm * comp;
     }
     else if (mode == DriveMode::Fold)
     {
@@ -94,6 +96,61 @@ inline void applyCharacterSample (float& l, float& r, float drive01, DriveMode m
         l = crushHold[0];
         r = crushHold[1];
     }
+}
+
+// Block-smoothed waveshaper helper: ramps drive per sample and precomputes Crush coefficients per sub-step.
+inline void applyCharacterBlock (float* lBuf, float* rBuf, int n, float& driveCur, float driveTarget,
+                                 DriveMode mode, float crushHold[2], int& crushCounter) noexcept
+{
+    if (n <= 0) return;
+    const float dStart = std::clamp (driveCur, 0.0f, 1.0f);
+    const float dEnd = std::clamp (driveTarget, 0.0f, 1.0f);
+    const float dStep = (dEnd - dStart) / (float) n;
+    const float dMid = 0.5f * (dStart + dEnd);
+    const int srDiv = 1 + (int) (dMid * 18.0f);
+    const float levels = (mode == DriveMode::Crush) ? std::pow (2.0f, 12.0f - dMid * 8.5f) : 1.0f;
+
+    float d = dStart;
+    for (int s = 0; s < n; ++s)
+    {
+        d += dStep;
+        const float dc = std::clamp (d, 0.0f, 1.0f);
+        if (dc <= 0.002f) continue;
+
+        float l = lBuf[s];
+        float r = rBuf[s];
+        if (mode == DriveMode::Warm)
+        {
+            const float g = 1.0f + dc * 6.0f;
+            const float norm = 1.0f / std::tanh (g);
+            const float comp = 1.0f / (1.0f + 0.55f * dc);
+            l = std::tanh (l * g) * norm * comp;
+            r = std::tanh (r * g) * norm * comp;
+        }
+        else if (mode == DriveMode::Fold)
+        {
+            const float foldG = 1.0f + dc * 4.5f;
+            const float fl = std::sin (l * foldG);
+            const float fr = std::sin (r * foldG);
+            const float wet = std::min (1.0f, dc * 1.15f);
+            l = l * (1.0f - wet) + fl * wet;
+            r = r * (1.0f - wet) + fr * wet;
+        }
+        else // Crush
+        {
+            if (++crushCounter >= srDiv)
+            {
+                crushCounter = 0;
+                crushHold[0] = std::round (l * levels) / levels;
+                crushHold[1] = std::round (r * levels) / levels;
+            }
+            l = crushHold[0];
+            r = crushHold[1];
+        }
+        lBuf[s] = l;
+        rBuf[s] = r;
+    }
+    driveCur = dEnd;
 }
 
 static constexpr int kModSources = 5;

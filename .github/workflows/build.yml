@@ -23,7 +23,7 @@ jobs:
           key: juce-8.0.4-${{ runner.os }}
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DSOJU_TESTS=ON
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DSOJU_TESTS=ON
 
       - name: Build
         run: cmake --build build --config Release --target soju_AU soju_VST3 soju_Standalone soju_tests -j 4
@@ -43,6 +43,19 @@ jobs:
           ditto -c -k --keepParent "$A/VST3/soju.vst3" dist/soju-VST3.zip
           ditto -c -k --keepParent "$A/Standalone/soju.app" dist/soju-Standalone.zip
           lipo -info "$A/VST3/soju.vst3/Contents/MacOS/soju"
+
+      - name: Verify VST3 bundle
+        run: |
+          set -e
+          VST3=build/soju_artefacts/Release/VST3/soju.vst3
+          test -f "$VST3/Contents/Resources/moduleinfo.json"
+          python3 -c '
+          import ctypes, sys
+          lib = ctypes.CDLL("build/soju_artefacts/Release/VST3/soju.vst3/Contents/MacOS/soju")
+          ok = hasattr(lib, "bundleEntry") and hasattr(lib, "GetPluginFactory")
+          print("VST3 symbols ok:", ok)
+          sys.exit(0 if ok else 1)
+          '
 
       - name: Validate AU
         run: |

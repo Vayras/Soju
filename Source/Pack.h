@@ -94,6 +94,7 @@ struct Pack
 
 void computeWavePreview (Patch& patch);
 bool tryAutoLoopZone (Zone& z);
+int detectSampleRootNote (const juce::AudioBuffer<float>& buf, double sr);
 
 juce::File defaultPacksFolder();
 std::vector<juce::File> findPacks (const juce::File& root);
@@ -101,5 +102,6 @@ std::vector<juce::File> findPacks (const juce::File& root);
 // Knob curves: 0..100 -> engine value
 float toneHz (float v);
 float attackSec (float v);
+float decaySec (float v);
 float releaseSec (float v);
 } // namespace soju

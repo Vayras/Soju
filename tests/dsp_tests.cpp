@@ -86,9 +86,9 @@ static std::shared_ptr<soju::Patch> makeSinePatch (double freq = 220.0, int numS
         z.data.setSize (2, numSamples);
         for (int i = 0; i < numSamples; ++i)
         {
-            const float s = 0.45f * std::sin (2.0 * juce::MathConstants<double>::pi * f * (double) i / kSR)
-                          + 0.20f * std::sin (4.0 * juce::MathConstants<double>::pi * f * (double) i / kSR)
-                          + 0.12f * std::sin (8.0 * juce::MathConstants<double>::pi * f * (double) i / kSR);
+            const float s = (float) (0.45 * std::sin (2.0 * juce::MathConstants<double>::pi * f * (double) i / kSR)
+                          + 0.20 * std::sin (4.0 * juce::MathConstants<double>::pi * f * (double) i / kSR)
+                          + 0.12 * std::sin (8.0 * juce::MathConstants<double>::pi * f * (double) i / kSR));
             z.data.setSample (0, i, s);
             z.data.setSample (1, i, s);
         }
@@ -160,7 +160,7 @@ int main()
         auto wavFile = tmpDir.getChildFile ("tone.wav");
         {
             juce::AudioBuffer<float> buf (1, 1024);
-            for (int i = 0; i < 1024; ++i) buf.setSample (0, i, 0.5f * std::sin (0.1f * i));
+            for (int i = 0; i < 1024; ++i) buf.setSample (0, i, 0.5f * std::sin (0.1f * (float) i));
             juce::WavAudioFormat wav;
             std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (wavFile), kSR, 1, 16, {}, 0));
             w->writeFromAudioSampleBuffer (buf, 0, 1024);
@@ -511,7 +511,7 @@ int main()
             juce::AudioBuffer<float> buf (2, 22050);
             for (int i = 0; i < 22050; ++i)
             {
-                const float s = 0.4f * std::sin (2.0 * juce::MathConstants<double>::pi * 330.0 * (double) i / kSR);
+                const float s = (float) (0.4 * std::sin (2.0 * juce::MathConstants<double>::pi * 330.0 * (double) i / kSR));
                 buf.setSample (0, i, s);
                 buf.setSample (1, i, s);
             }
@@ -582,6 +582,246 @@ int main()
         }
         const float rms = std::sqrt (rmsAcc / (float) (40 * kBlk));
         check (finite && rms > 0.01f && maxStep >= 1, "Arp DAW transport lock advances steps and renders cleanly");
+    }
+
+    // 17. VoiceSvf HP formula fix (Q = 5.0: DC attenuated < -30 dB, passband near unity, resonant peak around cutoff)
+    std::printf ("17. VoiceSvf HP response at high Q\n");
+    {
+        auto measureGainDb = [] (double freq, float cutoffHz, float q) -> float
+        {
+            soju::VoiceSvf svf;
+            svf.reset();
+            svf.setParams (kSR, cutoffHz, q);
+            double sumSq = 0.0;
+            const int total = 44100;
+            const int skip = 12000;
+            for (int i = 0; i < total; ++i)
+            {
+                float x = (freq <= 0.0) ? 0.5f : (0.5f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * freq * (double) i / kSR));
+                float r = x;
+                svf.process (x, r, soju::FilterType::HP);
+                if (i >= skip) sumSq += (double) x * x;
+            }
+            const double inRms = (freq <= 0.0) ? 0.5 : (0.5 / std::sqrt (2.0));
+            const double outRms = std::sqrt (sumSq / (double) (total - skip));
+            return (float) (20.0 * std::log10 (std::max (1e-6, outRms / inRms)));
+        };
+        const float dcDb   = measureGainDb (0.0,    1000.0f, 5.0f);
+        const float cutDb  = measureGainDb (1000.0, 1000.0f, 5.0f);
+        const float passDb = measureGainDb (8000.0, 1000.0f, 5.0f);
+        char msg[160];
+        std::snprintf (msg, sizeof (msg), "VoiceSvf HP Q=5 gains: DC=%.1fdB cut=%.1fdB pass=%.1fdB", dcDb, cutDb, passDb);
+        check (dcDb < -30.0f && cutDb > 10.0f && std::abs (passDb) < 2.0f, msg);
+    }
+
+    // 18. Classic PingPong mid-block reversal & Granular Reverse wrapping
+    std::printf ("18. Classic PingPong & Granular Reverse wrapping\n");
+    {
+        auto shortLoop = makeSinePatch (440.0, 600);
+        soju::SojuProcessor pPP;
+        pPP.prepareToPlay (kSR, kBlk);
+        pPP.setActivePatchForTests (shortLoop);
+        setParam (pPP, "mf_engine", 0.0f);
+        setParam (pPP, "mf_playdir", 2.0f); // PingPong
+        setParam (pPP, "space", 0.0f);
+        auto stPP = renderNotes (pPP, { 60 }, 24);
+        check (stPP.finite && stPP.rms > 0.05f && stPP.zeroCrossings > 100, "Classic PingPong reverses mid-block without stalling");
+
+        soju::SojuProcessor pGR;
+        pGR.prepareToPlay (kSR, kBlk);
+        pGR.setActivePatchForTests (makeSinePatch (220.0, 4096));
+        setParam (pGR, "mf_engine", 2.0f); // Scan Grains
+        setParam (pGR, "mf_p1", 1.0f);     // near sample 0 so reverse grains wrap past 0
+        setParam (pGR, "mf_p2", 80.0f);    // long grain
+        setParam (pGR, "mf_playdir", 1.0f); // Reverse
+        setParam (pGR, "space", 0.0f);
+        auto stGR = renderNotes (pGR, { 60 }, 30);
+        check (stGR.finite && stGR.rms > 0.01f && stGR.zeroCrossings > 40, "Granular Reverse wraps past sample 0 cleanly");
+    }
+
+    // 19. ADSR Decay + Sustain
+    std::printf ("19. ADSR Decay & Sustain\n");
+    {
+        auto renderTailRms = [] (float susPct) -> float
+        {
+            soju::SojuProcessor p;
+            p.prepareToPlay (kSR, kBlk);
+            p.setActivePatchForTests (makeSinePatch (220.0, 44100));
+            setParam (p, "attack", 0.0f);
+            setParam (p, "decay", 5.0f);
+            setParam (p, "sustain", susPct);
+            setParam (p, "space", 0.0f);
+            juce::AudioBuffer<float> blk (2, kBlk);
+            double sumSq = 0.0;
+            int cnt = 0;
+            for (int b = 0; b < 35; ++b)
+            {
+                juce::MidiBuffer m;
+                if (b == 0) m.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+                p.processBlock (blk, m);
+                if (b >= 20)
+                    for (int s = 0; s < kBlk; ++s) { const float x = blk.getSample (0, s); sumSq += (double) x * x; ++cnt; }
+            }
+            return cnt > 0 ? (float) std::sqrt (sumSq / (double) cnt) : 0.0f;
+        };
+        const float rFull = renderTailRms (100.0f);
+        const float rLow  = renderTailRms (20.0f);
+        char msg[128];
+        std::snprintf (msg, sizeof (msg), "ADSR decay+sustain reduces held level (20%%=%.3f vs 100%%=%.3f)", rLow, rFull);
+        check (rFull > 0.1f && rLow < rFull * 0.45f, msg);
+    }
+
+    // 20. Per-voice POLY KEY/VEL -> CUTOFF & Filter Key Tracking
+    std::printf ("20. Per-voice POLY modulation & Filter Key Tracking\n");
+    {
+        auto renderNote = [] (int note, int vel, float tonePct, float resPct, float keyTrk, float kvToCut) -> Stats
+        {
+            soju::SojuProcessor p;
+            p.prepareToPlay (kSR, kBlk);
+            p.setActivePatchForTests (makeSinePatch (220.0, 44100));
+            setParam (p, "mf_polyfilt", 1.0f);
+            setParam (p, "tone", tonePct);
+            setParam (p, "mf_ftype", 0.0f);
+            setParam (p, "mf_res", resPct);
+            setParam (p, "mf_keytrk", keyTrk);
+            setParam (p, "mod_4_4", kvToCut); // KEY/VEL -> CUTOFF
+            setParam (p, "space", 0.0f);
+            juce::AudioBuffer<float> blk (2, kBlk);
+            Stats st;
+            double sumSq = 0.0; int total = 0; float prev = 0.0f;
+            for (int b = 0; b < 20; ++b)
+            {
+                juce::MidiBuffer m;
+                if (b == 0) m.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) vel), 0);
+                p.processBlock (blk, m);
+                for (int s = 0; s < kBlk; ++s)
+                {
+                    const float l = blk.getSample (0, s), r = blk.getSample (1, s);
+                    if (! std::isfinite (l) || ! std::isfinite (r)) st.finite = false;
+                    const float mv = 0.5f * (l + r);
+                    sumSq += (double) mv * mv;
+                    if ((prev <= 0.0f && mv > 0.0f) || (prev >= 0.0f && mv < 0.0f)) ++st.zeroCrossings;
+                    prev = mv;
+                    ++total;
+                }
+            }
+            st.rms = total > 0 ? (float) std::sqrt (sumSq / (double) total) : 0.0f;
+            return st;
+        };
+        // With flat Q (res=0) and base cutoff ~460 Hz on note 72 (fund 440, 2nd 880 Hz), 100% key-track shifts cutoff to ~920 Hz.
+        const auto sHiNoTrk = renderNote (72, 90, 25.0f, 0.0f, 0.0f, 0.0f);
+        const auto sHiTrk   = renderNote (72, 90, 25.0f, 0.0f, 100.0f, 0.0f);
+        const auto sSoft = renderNote (60, 30, 35.0f, 20.0f, 0.0f, 90.0f);
+        const auto sLoud = renderNote (60, 120, 35.0f, 20.0f, 0.0f, 90.0f);
+        char ktMsg[128];
+        std::snprintf (ktMsg, sizeof (ktMsg), "Filter key-track opens high note brighter (100%%=%.3f vs 0%%=%.3f)", sHiTrk.rms, sHiNoTrk.rms);
+        check (sHiNoTrk.finite && sHiTrk.finite && sHiTrk.rms > sHiNoTrk.rms * 1.15f, ktMsg);
+        check (sSoft.finite && sLoud.finite && sLoud.rms > sSoft.rms * 1.4f, "Per-voice KEY/VEL->CUTOFF opens louder notes brighter");
+    }
+
+    // 21. MIDI CC74 (Cutoff), CC71 (Resonance), and Bend Range (+/-12 st)
+    std::printf ("21. MIDI CC74, CC71, and Pitch Bend Range\n");
+    {
+        auto renderWithCc = [] (int ccNum, int ccVal, int bendWheel, int bendRangeIdx) -> Stats
+        {
+            soju::SojuProcessor p;
+            p.prepareToPlay (kSR, kBlk);
+            p.setActivePatchForTests (makeSinePatch (220.0, 44100));
+            setParam (p, "tone", 38.0f); // ~880 Hz — sits right on the 4th harmonic so CC74 and CC71 act clearly
+            setParam (p, "mf_res", 15.0f);
+            setParam (p, "mf_bend", (float) bendRangeIdx);
+            setParam (p, "space", 0.0f);
+            juce::AudioBuffer<float> blk (2, kBlk);
+            Stats st;
+            double sumSq = 0.0; int total = 0; float prev = 0.0f;
+            for (int b = 0; b < 30; ++b)
+            {
+                juce::MidiBuffer m;
+                if (b == 0)
+                {
+                    if (ccNum >= 0) m.addEvent (juce::MidiMessage::controllerEvent (1, ccNum, ccVal), 0);
+                    if (bendWheel >= 0) m.addEvent (juce::MidiMessage::pitchWheel (1, bendWheel), 0);
+                    m.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+                }
+                p.processBlock (blk, m);
+                if (b >= 4) // measure after CC smoothing settles
+                {
+                    for (int s = 0; s < kBlk; ++s)
+                    {
+                        const float l = blk.getSample (0, s), r = blk.getSample (1, s);
+                        if (! std::isfinite (l) || ! std::isfinite (r)) st.finite = false;
+                        const float mv = 0.5f * (l + r);
+                        sumSq += (double) mv * mv;
+                        if ((prev <= 0.0f && mv > 0.0f) || (prev >= 0.0f && mv < 0.0f)) ++st.zeroCrossings;
+                        prev = mv;
+                        ++total;
+                    }
+                }
+            }
+            st.rms = total > 0 ? (float) std::sqrt (sumSq / (double) total) : 0.0f;
+            return st;
+        };
+        const auto sBase  = renderWithCc (-1, 0, -1, 0);
+        const auto sCc74  = renderWithCc (74, 0, -1, 0);
+        const auto sCc71  = renderWithCc (71, 120, -1, 0);
+        const auto sBend2 = renderWithCc (-1, 0, 16383, 0);
+        const auto sBend12= renderWithCc (-1, 0, 16383, 2);
+        char c74Msg[128], c71Msg[128];
+        std::snprintf (c74Msg, sizeof (c74Msg), "MIDI CC74 darkens cutoff measurably (%.3f vs %.3f)", sCc74.rms, sBase.rms);
+        std::snprintf (c71Msg, sizeof (c71Msg), "MIDI CC71 boosts resonance measurably (%.3f vs %.3f)", sCc71.rms, sBase.rms);
+        check (sCc74.finite && sCc74.rms < sBase.rms * 0.7f, c74Msg);
+        check (sCc71.finite && std::abs (sCc71.rms - sBase.rms) > 0.01f, c71Msg);
+        check (sBend12.finite && sBend12.zeroCrossings > sBend2.zeroCrossings + 40, "Pitch bend +/-12 st shifts pitch much further than +/-2 st");
+    }
+
+    // 22. Pitch root-note detection, customRoot persistence, and zero-dropout A/B compare
+    std::printf ("22. Root detection, customRoot persistence, and zero-dropout A/B\n");
+    {
+        juce::AudioBuffer<float> a4 (1, 16384);
+        for (int i = 0; i < 16384; ++i)
+            a4.setSample (0, i, (float) (0.5 * std::sin (2.0 * juce::MathConstants<double>::pi * 440.0 * (double) i / kSR)));
+        const int det = soju::detectSampleRootNote (a4, kSR);
+        char msg[96];
+        std::snprintf (msg, sizeof (msg), "detectSampleRootNote detects 440 Hz as A4 (got MIDI %d)", det);
+        check (std::abs (det - 69) <= 1, msg);
+
+        auto tmpWav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("soju_root_persist_test.wav");
+        tmpWav.deleteFile();
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (tmpWav), kSR, 1, 16, {}, 0));
+            w->writeFromAudioSampleBuffer (a4, 0, 16384);
+        }
+        soju::SojuProcessor p1, p2;
+        p1.prepareToPlay (kSR, kBlk);
+        p1.loadUserSample (tmpWav, 67);
+        juce::AudioBuffer<float> waitBlk (2, kBlk);
+        for (int i = 0; i < 60 && p1.isLoading(); ++i)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            juce::MidiBuffer m;
+            p1.processBlock (waitBlk, m);
+        }
+        check (p1.getUserSampleRoot() == 67, "loadUserSample preserves forced custom root");
+        setParam (p1, "tone", 80.0f);
+        p1.switchAbSlot (1);
+        setParam (p1, "tone", 30.0f);
+        p1.switchAbSlot (0);
+        check (! p1.isLoading() && std::abs (getParamRaw (p1, "tone") - 80.0f) < 0.2f,
+               "switchAbSlot swaps params without reloading sample");
+
+        juce::MemoryBlock mb;
+        p1.getStateInformation (mb);
+        p2.prepareToPlay (kSR, kBlk);
+        p2.setStateInformation (mb.getData(), (int) mb.getSize());
+        for (int i = 0; i < 60 && p2.isLoading(); ++i)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            juce::MidiBuffer m;
+            p2.processBlock (waitBlk, m);
+        }
+        check (p2.getUserSampleRoot() == 67, "State round-trip restores customRoot");
+        tmpWav.deleteFile();
     }
 
     std::printf ("\nResult: %d passed, %d failed\n", gPasses, gFails);

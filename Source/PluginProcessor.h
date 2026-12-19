@@ -21,6 +21,7 @@ struct Voice
     float gain = 0, panL = 1, panR = 1;
     float lastEnv = 0.0f;
     float lastVelNorm = 1.0f;
+    float keyVelBi = 0.0f;
     bool held = false, sustained = false;
     uint64_t age = 0;
     juce::ADSR env;
@@ -48,9 +49,28 @@ struct Voice
     double scanPos = 0.0;
     int playDir = 1;           // +1 forward, -1 reverse (Ping-Pong toggles at boundaries)
     int pingToggle = 0;        // alternates grain direction in granular Ping-Pong
+    bool useStretch = false;   // true only while renderClassicVoice advances v.vt
+    double lastGrainPos = 0.0; // newest active grain position for UI playhead telemetry
     VoiceSvf filter;           // optional per-voice 12 dB/oct SVF
     uint32_t rng = 0x9e3779b9u;
     bool active() const { return zone != nullptr; }
+};
+
+struct VoiceRenderCtx
+{
+    EngineMode engine = EngineMode::Classic;
+    float modP1 = 0.0f, modP2 = 0.0f, modP3 = 0.0f;
+    float modPitchSemi = 0.0f, glideSec = 0.0f;
+    int octaveSemi = 0;
+    VoiceMode vmode = VoiceMode::Poly;
+    PlayDir playDirMode = PlayDir::Forward;
+    bool polyFilt = false;
+    FilterType ftype = FilterType::LP;
+    float baseCut = 20000.0f, fenvAmt = 0.0f, modCutOct = 0.0f;
+    float resBase01 = 0.0f, resModSum = 0.0f, targetQ = 0.707f;
+    float keyTrack01 = 0.0f;
+    float envPeak = 0.0f, lastKeyVel = 0.0f;
+    float mat[kModSources][kModDests] {};
 };
 
 class SojuProcessor : public juce::AudioProcessor, private juce::Timer
@@ -91,9 +111,11 @@ public:
     void selectPatch (int index, bool applyDefaults = true);
     void stepPatch (int delta);
     bool isLoading() const { return loading.load(); }
-    bool loadUserSample (const juce::File& file);
-    bool hasCustomSample() const { return customSamplePath.isNotEmpty(); }
-    juce::String getCustomSamplePath() const { return customSamplePath; }
+    bool loadUserSample (const juce::File& file, int forcedRoot = -1);
+    bool hasCustomSample() const { const juce::ScopedLock sl (stateLock); return customSamplePath.isNotEmpty(); }
+    juce::String getCustomSamplePath() const { const juce::ScopedLock sl (stateLock); return customSamplePath; }
+    int getUserSampleRoot() const noexcept { return customSampleRoot.load (std::memory_order_relaxed); }
+    void setUserSampleRoot (int midiNote);
 
     // user presets & A/B compare
     static juce::File userPresetsFolder();
@@ -133,33 +155,28 @@ private:
     void handleAllNotesOff (bool immediate);
     void startVoice (int note, int vel, int sampleOffset = 0, bool legato = false);
     void stopNote (int note);
-    void renderVoices (juce::AudioBuffer<float>&, int start, int num,
-                       EngineMode engine, float modP1, float modP2, float modP3,
-                       float modPitchSemi, float glideSec, int octaveSemi, VoiceMode vmode,
-                       PlayDir playDirMode, bool polyFilt, FilterType ftype,
-                       float baseCut, float fenvAmt, float modCutOct, float targetQ);
-    void renderClassicVoice (Voice&, float* L, float* R, int num, bool sync, float host, float relS,
-                             float fineSemi, float modPitchSemi, int octaveSemi, double glideCoeff,
-                             PlayDir playDirMode, bool polyFilt, FilterType ftype,
-                             float baseCut, float fenvAmt, float modCutOct, float targetQ);
-    void renderSampleVoice (Voice&, float* L, float* R, int num, float relS,
-                            float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff,
-                            PlayDir playDirMode, bool polyFilt, FilterType ftype,
-                            float baseCut, float fenvAmt, float modCutOct, float targetQ);
-    void renderGranularVoice (Voice&, EngineMode engine, float* L, float* R, int num, float relS,
-                              float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff, float hostBpm,
-                              PlayDir playDirMode, bool polyFilt, FilterType ftype,
-                              float baseCut, float fenvAmt, float modCutOct, float targetQ);
+    void renderVoices (juce::AudioBuffer<float>&, int start, int num, const VoiceRenderCtx&);
+    void renderClassicVoice (Voice&, float* L, float* R, int num, bool sync, float host,
+                             float decS, float susL, float relS, float fineSemi, double glideCoeff,
+                             const VoiceRenderCtx&);
+    void renderSampleVoice (Voice&, float* L, float* R, int num,
+                            float decS, float susL, float relS, double glideCoeff,
+                            const VoiceRenderCtx&);
+    void renderGranularVoice (Voice&, float* L, float* R, int num,
+                              float decS, float susL, float relS, double glideCoeff, float hostBpm,
+                              const VoiceRenderCtx&);
     Voice* pickVoice (int voiceHint = 0);
     int heldPhysicalNotes() const;
     void selectPackByName (const juce::String& packName, int patch);
 
     juce::AudioFormatManager formats;
+    mutable juce::CriticalSection stateLock;
     std::vector<juce::File> packs;
     std::shared_ptr<Pack> pack;
     int patchIndex = 0;
     juce::String customSamplePath;
     juce::String customSampleName;
+    std::atomic<int> customSampleRoot { 60 };
     juce::MemoryBlock abSlot[2];
     int activeAbSlot = 0;
 
@@ -174,10 +191,12 @@ private:
     std::array<Voice, 32> voices;
     uint64_t ageCounter = 0;
     bool sustainPedal = false;
-    float bend = 0.0f; // semitones
+    float bend = 0.0f; // normalized -1..+1
     double sr = 44100.0;
     float modWheel = 0.0f;
     float aftertouch = 0.0f;
+    float ccCutOct = 0.0f;
+    float ccResAdd = 0.0f;
     float lastKeyVel = 0.0f;
     int lastMonoNote = -1;
     std::array<int, 16> monoStack {};
@@ -194,6 +213,7 @@ private:
     std::atomic<float> uiPeakL { 0.0f }, uiPeakR { 0.0f }, uiPlayPos { -1.0f };
     std::atomic<int> uiActiveVoices { 0 };
     mutable juce::SpinLock swapLock;
+    float driveCur = 0.0f;
     float crushHold[2] { 0.0f, 0.0f };
     int crushCounter = 0;
 
@@ -212,10 +232,13 @@ private:
     int reverbTailSamples = 0;
     int echoTailSamples = 0;
     juce::SmoothedValue<float> cutoff, echoWet, chorusMix, delaySampsL, delaySampsR, resSmooth, pressSmooth, tiltSmooth;
+    juce::SmoothedValue<float> driveSmooth, volSmooth, ccCutSmooth, ccResSmooth;
 
-    // Cached raw parameter pointers (existing)
+    // Cached raw parameter pointers (existing + ADSR)
     std::atomic<float>* pTone = nullptr;
     std::atomic<float>* pAttack = nullptr;
+    std::atomic<float>* pDecay = nullptr;
+    std::atomic<float>* pSustain = nullptr;
     std::atomic<float>* pRelease = nullptr;
     std::atomic<float>* pMotion = nullptr;
     std::atomic<float>* pEcho = nullptr;
@@ -254,6 +277,8 @@ private:
     std::atomic<float>* pDrive = nullptr;
     std::atomic<float>* pDMode = nullptr;
     std::atomic<float>* pPlayDir = nullptr;
+    std::atomic<float>* pKeyTrk = nullptr;
+    std::atomic<float>* pBend = nullptr;
     std::array<std::array<std::atomic<float>*, kModDests>, kModSources> pMod {};
 
     std::atomic<bool> loopsInPatch { false };

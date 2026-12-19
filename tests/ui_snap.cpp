@@ -108,16 +108,19 @@ int main()
         juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
 
     ed.setTabForTests (0);
-    saveSnap (ed, "/tmp/soju_p4_matrix.png");
+    saveSnap (ed, "/tmp/soju_p5_matrix.png");
 
     ed.setTabForTests (1);
-    saveSnap (ed, "/tmp/soju_p4_mod.png");
+    saveSnap (ed, "/tmp/soju_p5_mod.png");
 
     ed.setTabForTests (2);
-    saveSnap (ed, "/tmp/soju_p4_arp.png");
+    saveSnap (ed, "/tmp/soju_p5_arp.png");
 
-    ed.setBrowserOpenForTests (true, 0);
-    saveSnap (ed, "/tmp/soju_p4_browser.png");
+    ed.setBrowserOpenForTests (true, 1); // ALL packs
+    saveSnap (ed, "/tmp/soju_p5_browser_all.png");
+
+    ed.setBrowserOpenForTests (true, 3); // USER tab
+    saveSnap (ed, "/tmp/soju_p5_browser_user.png");
 
     return 0;
 }

@@ -26,6 +26,7 @@ static float interp (const std::vector<std::pair<float, float>>& t, float x)
 
 float toneHz (float v)      { return 120.0f * std::pow (22000.0f / 120.0f, juce::jlimit (0.0f, 100.0f, v) / 100.0f); }
 float attackSec (float v)   { static const std::vector<std::pair<float, float>> t { {0, 0.001f}, {10, 0.006f}, {25, 0.03f}, {40, 0.1f}, {55, 0.3f}, {70, 0.75f}, {85, 1.8f}, {100, 4.0f} }; return interp (t, v); }
+float decaySec (float v)    { static const std::vector<std::pair<float, float>> t { {0, 0.005f}, {15, 0.025f}, {30, 0.08f}, {50, 0.28f}, {70, 0.9f}, {85, 2.0f}, {100, 4.0f} }; return interp (t, v); }
 float releaseSec (float v)  { static const std::vector<std::pair<float, float>> t { {0, 0.04f}, {15, 0.1f}, {30, 0.25f}, {45, 0.55f}, {60, 1.1f}, {75, 2.2f}, {90, 4.5f}, {100, 8.0f} }; return interp (t, v); }
 
 juce::File defaultPacksFolder()
@@ -263,6 +264,80 @@ void Patch::buildKeymap()
 }
 
 bool tryAutoLoopZone (Zone& z) { return autoLoop (z); }
+
+int detectSampleRootNote (const juce::AudioBuffer<float>& buf, double sr)
+{
+    const int n = buf.getNumSamples();
+    const int nch = buf.getNumChannels();
+    if (n < 2048 || nch <= 0 || sr <= 1000.0)
+        return 60;
+
+    int start = juce::jmin (n / 4, (int) (sr * 0.04));
+    if (n - start < 2048) start = 0;
+    const int winLen = juce::jmin (8192, n - start);
+    if (winLen < 1024) return 60;
+
+    std::vector<float> mono ((size_t) winLen, 0.0f);
+    const float* c0 = buf.getReadPointer (0, start);
+    const float* c1 = nch > 1 ? buf.getReadPointer (1, start) : nullptr;
+    double mean = 0.0;
+    for (int i = 0; i < winLen; ++i)
+    {
+        const float x = c1 ? 0.5f * (c0[i] + c1[i]) : c0[i];
+        mono[(size_t) i] = x;
+        mean += (double) x;
+    }
+    mean /= (double) winLen;
+    for (int i = 0; i < winLen; ++i)
+        mono[(size_t) i] -= (float) mean;
+
+    const int minLag = juce::jmax (16, (int) std::floor (sr / 1050.0));
+    const int maxLag = juce::jmin (winLen / 2, (int) std::ceil (sr / 65.0));
+    if (maxLag <= minLag + 2) return 60;
+
+    std::vector<float> corr ((size_t) (maxLag + 1), 0.0f);
+    float bestCorr = 0.0f;
+    int bestLag = -1;
+
+    for (int lag = minLag; lag <= maxLag; ++lag)
+    {
+        const int count = winLen - lag;
+        double xy = 0.0, xx = 0.0, yy = 0.0;
+        for (int i = 0; i < count; i += 2)
+        {
+            const double a = mono[(size_t) i];
+            const double b = mono[(size_t) (i + lag)];
+            xy += a * b;
+            xx += a * a;
+            yy += b * b;
+        }
+        const double denom = std::sqrt (xx * yy);
+        const float r = denom > 1e-9 ? (float) (xy / denom) : 0.0f;
+        corr[(size_t) lag] = r;
+        if (r > bestCorr) { bestCorr = r; bestLag = lag; }
+    }
+
+    if (bestCorr <= 0.65f || bestLag <= 0)
+        return 60;
+
+    // Pick the first local peak above 0.65 (and >= 90% of global max) to avoid octave-down subharmonic errors.
+    const float thresh = juce::jmax (0.65f, bestCorr * 0.90f);
+    int chosenLag = bestLag;
+    for (int lag = minLag + 1; lag < maxLag; ++lag)
+    {
+        const float r = corr[(size_t) lag];
+        if (r >= thresh && r >= corr[(size_t) (lag - 1)] && r >= corr[(size_t) (lag + 1)])
+        {
+            chosenLag = lag;
+            break;
+        }
+    }
+
+    const double freq = sr / (double) chosenLag;
+    if (freq < 60.0 || freq > 1100.0) return 60;
+    const int midi = (int) std::round (69.0 + 12.0 * std::log2 (freq / 440.0));
+    return juce::jlimit (36, 84, midi);
+}
 
 void computeWavePreview (Patch& patch)
 {

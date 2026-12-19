@@ -54,10 +54,16 @@ class PresetBrowser : public juce::Component,
 public:
     struct Entry
     {
-        juce::String label, category;
+        juce::String label, category, packName;
         int packIdx = -1, patchIdx = -1;
         bool isUser = false, isFav = false;
         juce::File userFile;
+    };
+
+    struct PackPatchEntry
+    {
+        juce::String packName, patchName, category;
+        int packIdx = -1, patchIdx = -1;
     };
 
     PresetBrowser (SojuProcessor&, std::set<juce::String>& favorites);
@@ -68,30 +74,40 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
 
     void setAccent (juce::Colour c);
-    void openWithFilter (int filterMode); // 0=ALL, 1=FAV, 2=USER
+    void openWithFilter (int filterMode); // 0=PACK, 1=ALL, 2=FAV, 3=USER
+    int getFilterMode() const noexcept { return filterMode; }
+    void dismissFocus();
+    void invalidateGlobalIndex() { globalIndexBuilt = false; }
     void rebuild();
 
     std::function<void()> onDismiss;
     std::function<void()> onFavoritesChanged;
 
 private:
+    void ensureGlobalIndex();
+    void commitSavePreset();
     int getNumRows() override { return (int) rows.size(); }
     void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override;
     void listBoxItemClicked (int row, const juce::MouseEvent&) override;
-    void textEditorTextChanged (juce::TextEditor&) override { rebuild(); }
-    void textEditorEscapeKeyPressed (juce::TextEditor&) override { if (onDismiss) onDismiss(); }
+    void textEditorTextChanged (juce::TextEditor&) override { if (! savePromptMode) rebuild(); }
+    void textEditorReturnKeyPressed (juce::TextEditor&) override { if (savePromptMode) commitSavePreset(); }
+    void textEditorEscapeKeyPressed (juce::TextEditor&) override;
 
     SojuProcessor& proc;
     std::set<juce::String>& favs;
     juce::Colour accent { 0xffffb35c };
-    int filterMode = 0; // 0=ALL, 1=FAV, 2=USER
+    int filterMode = 0; // 0=PACK, 1=ALL, 2=FAV, 3=USER
+    bool savePromptMode = false;
+    bool globalIndexBuilt = false;
+    std::vector<PackPatchEntry> globalIndex;
     std::vector<Entry> rows;
 
     juce::TextEditor search;
     juce::ListBox list;
-    juce::Rectangle<int> allRect  { 12, 8, 52, 24 },
-                         favRect  { 68, 8, 58, 24 },
-                         userRect { 130, 8, 58, 24 },
+    juce::Rectangle<int> packRect { 12, 8, 48, 24 },
+                         allRect  { 64, 8, 44, 24 },
+                         favRect  { 112, 8, 54, 24 },
+                         userRect { 170, 8, 52, 24 },
                          saveRect { 696, 8, 84, 24 },
                          closeRect{ 786, 8, 54, 24 };
 };
@@ -161,8 +177,8 @@ private:
 
     // Upper deck always-visible knobs (declared before attachments so attachments destroy first)
     juce::Slider kP1, kP2, kP3;
-    juce::Slider kTone, kRes, kFEnv;
-    juce::Slider kAttack, kRelease, kMotion, kEcho, kSpace;
+    juce::Slider kTone, kRes, kFEnv, kKeyTrk;
+    juce::Slider kAttack, kDecay, kSustain, kRelease, kMotion, kEcho, kSpace;
 
     // Lower deck tab knobs
     juce::Slider kCRise, kCFall, kCShape, kCAmt, kLRate;

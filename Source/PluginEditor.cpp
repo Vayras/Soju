@@ -16,12 +16,12 @@ static const juce::Colour kCyan      (0xff4cc9f0);
 
 // Upper deck card rectangles (y = 54..258, h = 204)
 static const juce::Rectangle<float> kEngineCard (14.0f, 54.0f, 292.0f, 204.0f);
-static const juce::Rectangle<float> kFilterCard (316.0f, 54.0f, 232.0f, 204.0f);
-static const juce::Rectangle<float> kAmpFxCard  (558.0f, 54.0f, 308.0f, 204.0f);
+static const juce::Rectangle<float> kFilterCard (316.0f, 54.0f, 244.0f, 204.0f);
+static const juce::Rectangle<float> kAmpFxCard  (570.0f, 54.0f, 296.0f, 204.0f);
 static const juce::Rectangle<float> kLowerCard  (14.0f, 268.0f, 852.0f, 238.0f);
 
 static const juce::Rectangle<float> kWaveScope   (26.0f, 105.0f, 268.0f, 60.0f);
-static const juce::Rectangle<float> kFilterScope (328.0f, 105.0f, 208.0f, 60.0f);
+static const juce::Rectangle<float> kFilterScope (328.0f, 105.0f, 220.0f, 60.0f);
 
 static const char* kTabNames[3] = { "MOD MATRIX", "CYC ENV & LFO", "ARP & SPICE" };
 
@@ -33,16 +33,19 @@ static inline juce::Rectangle<int> enginePill (int i)
     return { xs[i], 79, ws[i], 20 };
 }
 static inline juce::Rectangle<int> playDirPill (int i) { return { 184 + i * 38, 58, 35, 16 }; }
-static inline juce::Rectangle<int> ftypePill (int i)   { return { 328 + i * 71, 79, 66, 20 }; }
-static inline juce::Rectangle<int> polyFiltPill (int i){ return { 456 + i * 41, 58, 39, 16 }; }
+static inline juce::Rectangle<int> rootBadgeRect()     { return { 206, 109, 84, 17 }; }
+static inline juce::Rectangle<int> rootMinusRect()     { return { 206, 109, 18, 17 }; }
+static inline juce::Rectangle<int> rootPlusRect()      { return { 272, 109, 18, 17 }; }
+static inline juce::Rectangle<int> ftypePill (int i)   { return { 328 + i * 75, 79, 70, 20 }; }
+static inline juce::Rectangle<int> polyFiltPill (int i){ return { 468 + i * 41, 58, 39, 16 }; }
 static inline juce::Rectangle<int> vmodePill (int i)
 {
-    static constexpr int xs[4] = { 570, 618, 666, 716 };
-    static constexpr int ws[4] = {  44,  44,  46,  50 };
-    return { xs[i], 79, ws[i], 20 };
+    static constexpr int xs[4] = { 580, 625, 670, 717 };
+    static constexpr int ws[4] = {  42,  42,  44,  48 };
+    return { xs[i], 75, ws[i], 19 };
 }
-static inline juce::Rectangle<int> octMinusRect()      { return { 776, 79, 22, 20 }; }
-static inline juce::Rectangle<int> octPlusRect()       { return { 832, 79, 22, 20 }; }
+static inline juce::Rectangle<int> octMinusRect()      { return { 778, 75, 22, 19 }; }
+static inline juce::Rectangle<int> octPlusRect()       { return { 834, 75, 22, 19 }; }
 
 static inline juce::Rectangle<int> tabRect (int i)     { return { 24 + i * 134, 275, 126, 26 }; }
 static inline juce::Rectangle<int> clearMatRect()      { return { 770, 277, 84, 22 }; }
@@ -53,6 +56,14 @@ static inline juce::Rectangle<float> cycScope()        { return { 38.0f, 366.0f,
 static inline juce::Rectangle<int> lshapePill (int i)  { return { 366 + (i % 3) * 86, 336 + (i / 3) * 32, 82, 26 }; }
 static inline juce::Rectangle<int> lsyncPill()         { return { 526, 418, 92, 24 }; }
 static inline juce::Rectangle<int> dmodePill (int i)   { return { 654 + i * 64, 336, 60, 22 }; }
+static inline juce::Rectangle<int> bendPill (int i)    { return { 702 + i * 50, 464, 44, 20 }; }
+
+static juce::String midiNoteName (int n)
+{
+    static const char* names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    const int c = juce::jlimit (0, 127, n);
+    return juce::String (names[c % 12]) + juce::String (c / 12 - 2);
+}
 
 // Arp tab (y = 314..496)
 static inline juce::Rectangle<int> arpOnRect()         { return { 40, 342, 108, 28 }; }
@@ -435,10 +446,74 @@ void PresetBrowser::setAccent (juce::Colour c)
 
 void PresetBrowser::openWithFilter (int fm)
 {
-    filterMode = juce::jlimit (0, 2, fm);
+    filterMode = juce::jlimit (0, 3, fm);
+    savePromptMode = false;
+    search.setTextToShowWhenEmpty ("Search patches, categories, or user presets...", kTextDim);
+    if (filterMode == 1) ensureGlobalIndex();
     rebuild();
     search.grabKeyboardFocus();
     repaint();
+}
+
+void PresetBrowser::dismissFocus()
+{
+    savePromptMode = false;
+    search.setTextToShowWhenEmpty ("Search patches, categories, or user presets...", kTextDim);
+    search.giveAwayKeyboardFocus();
+}
+
+void PresetBrowser::ensureGlobalIndex()
+{
+    if (globalIndexBuilt) return;
+    globalIndex.clear();
+    const auto& packs = proc.packFolders();
+    for (int pi = 0; pi < (int) packs.size(); ++pi)
+    {
+        const auto& folder = packs[(size_t) pi];
+        auto json = juce::JSON::parse (folder.getChildFile ("pack.json"));
+        if (! json.isObject()) continue;
+        const auto pName = folder.getFileName();
+        if (auto* arr = json.getProperty ("patches", {}).getArray())
+        {
+            for (int i = 0; i < arr->size(); ++i)
+            {
+                const auto& pj = (*arr)[i];
+                globalIndex.push_back ({ pName,
+                                         pj.getProperty ("name", "Patch").toString(),
+                                         pj.getProperty ("category", "").toString(),
+                                         pi, i });
+            }
+        }
+    }
+    globalIndexBuilt = true;
+}
+
+void PresetBrowser::commitSavePreset()
+{
+    auto name = search.getText().trim();
+    if (name.isEmpty())
+        name = (proc.currentPatchName().isNotEmpty() ? proc.currentPatchName() : juce::String ("Custom")) + " Custom";
+    proc.saveUserPreset (name);
+    savePromptMode = false;
+    search.clear();
+    search.setTextToShowWhenEmpty ("Search patches, categories, or user presets...", kTextDim);
+    filterMode = 3;
+    rebuild();
+    repaint();
+}
+
+void PresetBrowser::textEditorEscapeKeyPressed (juce::TextEditor&)
+{
+    if (savePromptMode)
+    {
+        savePromptMode = false;
+        search.clear();
+        search.setTextToShowWhenEmpty ("Search patches, categories, or user presets...", kTextDim);
+        rebuild();
+        repaint();
+        return;
+    }
+    if (onDismiss) onDismiss();
 }
 
 void PresetBrowser::rebuild()
@@ -446,13 +521,29 @@ void PresetBrowser::rebuild()
     rows.clear();
     const auto q = search.getText().trim().toLowerCase();
 
-    if (filterMode == 2) // USER presets
+    if (filterMode == 3) // USER presets
     {
         for (const auto& f : proc.listUserPresets())
         {
             const auto nm = f.getFileNameWithoutExtension();
             if (q.isEmpty() || nm.toLowerCase().contains (q))
-                rows.push_back ({ nm, "USER", -1, -1, true, false, f });
+                rows.push_back ({ nm, "USER", {}, -1, -1, true, false, f });
+        }
+    }
+    else if (filterMode == 1) // ALL packs (global search)
+    {
+        ensureGlobalIndex();
+        for (const auto& gp : globalIndex)
+        {
+            const auto key = gp.packName + "::" + gp.patchName;
+            const bool isF = favs.count (key) > 0;
+            if (q.isEmpty()
+                || gp.patchName.toLowerCase().contains (q)
+                || gp.category.toLowerCase().contains (q)
+                || gp.packName.toLowerCase().contains (q))
+            {
+                rows.push_back ({ gp.patchName, gp.packName, gp.packName, gp.packIdx, gp.patchIdx, false, isF, {} });
+            }
         }
     }
     else
@@ -463,17 +554,18 @@ void PresetBrowser::rebuild()
         for (int i = 0; i < (int) packs.size(); ++i)
             if (curPack != nullptr && packs[(size_t) i] == curPack->folder) { curPackIdx = i; break; }
 
-        if (filterMode == 0 && curPack != nullptr) // ALL in current pack
+        if (filterMode == 0 && curPack != nullptr) // PACK (current pack)
         {
+            const auto pName = curPack->folder.getFileName();
             for (const auto& pi : curPack->patches)
             {
-                const auto key = curPack->folder.getFileName() + "::" + pi.name;
+                const auto key = pName + "::" + pi.name;
                 const bool isF = favs.count (key) > 0;
                 if (q.isEmpty() || pi.name.toLowerCase().contains (q) || pi.category.toLowerCase().contains (q))
-                    rows.push_back ({ pi.name, pi.category, curPackIdx, pi.index, false, isF, {} });
+                    rows.push_back ({ pi.name, pi.category, pName, curPackIdx, pi.index, false, isF, {} });
             }
         }
-        else if (filterMode == 1) // FAV across all packs
+        else if (filterMode == 2) // FAV across all packs
         {
             for (const auto& key : favs)
             {
@@ -486,7 +578,7 @@ void PresetBrowser::rebuild()
                 int pIdx = -1;
                 for (int i = 0; i < (int) packs.size(); ++i)
                     if (packs[(size_t) i].getFileName() == pName) { pIdx = i; break; }
-                rows.push_back ({ patchName, pName, pIdx, -1, false, true, {} });
+                rows.push_back ({ patchName, pName, pName, pIdx, -1, false, true, {} });
             }
         }
     }
@@ -499,18 +591,19 @@ void PresetBrowser::paint (juce::Graphics& g)
     g.fillAll (kCard);
     g.setColour (kLine);
     g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 6.0f, 1.0f);
-    drawSegPill (g, allRect,  "ALL",   filterMode == 0, accent, 8.6f);
-    drawSegPill (g, favRect,  juce::String::fromUTF8 ("\xe2\x98\x85 FAV"), filterMode == 1, accent, 8.6f);
-    drawSegPill (g, userRect, "USER",  filterMode == 2, accent, 8.6f);
-    drawSegPill (g, saveRect, "+ SAVE", false, accent, 8.6f);
-    drawSegPill (g, closeRect,"CLOSE", false, accent, 8.6f);
+    drawSegPill (g, packRect, "PACK",  filterMode == 0, accent, 8.4f);
+    drawSegPill (g, allRect,  "ALL",   filterMode == 1, accent, 8.4f);
+    drawSegPill (g, favRect,  juce::String::fromUTF8 ("\xe2\x98\x85 FAV"), filterMode == 2, accent, 8.4f);
+    drawSegPill (g, userRect, "USER",  filterMode == 3, accent, 8.4f);
+    drawSegPill (g, saveRect, savePromptMode ? "CONFIRM" : "+ SAVE", savePromptMode, accent, 8.4f);
+    drawSegPill (g, closeRect,"CLOSE", false, accent, 8.4f);
     g.setColour (kLine);
     g.fillRect (0, 38, getWidth(), 1);
 }
 
 void PresetBrowser::resized()
 {
-    search.setBounds (198, 8, 490, 24);
+    search.setBounds (230, 8, 458, 24);
     list.setBounds (10, 44, getWidth() - 20, getHeight() - 52);
 }
 
@@ -519,14 +612,27 @@ void PresetBrowser::paintListBoxItem (int row, juce::Graphics& g, int w, int h, 
     if (row < 0 || row >= (int) rows.size()) return;
     const auto& e = rows[(size_t) row];
     g.fillAll (selected ? accent.withAlpha (0.16f) : (row % 2 == 0 ? kWell : juce::Colour (0xff090a0e)));
+    if (e.isUser)
+    {
+        g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+        g.setColour (kTextPri);
+        g.drawText (e.label, 14, 0, w - 120, h, juce::Justification::centredLeft);
+        g.setFont (juce::FontOptions (8.8f, juce::Font::bold));
+        g.setColour (accent.withAlpha (0.8f));
+        g.drawText ("USER", w - 96, 0, 56, h, juce::Justification::centredRight);
+        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        g.setColour (kTextDim);
+        g.drawText (juce::String::fromUTF8 ("\xc3\x97"), w - 30, 0, 24, h, juce::Justification::centred);
+        return;
+    }
     g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
     g.setColour (e.isFav ? accent : kTextDim);
     g.drawText (e.isFav ? juce::String::fromUTF8 ("\xe2\x98\x85") : juce::String::fromUTF8 ("\xe2\x98\x86"), 8, 0, 20, h, juce::Justification::centred);
     g.setColour (kTextPri);
-    g.drawText (e.label, 32, 0, w - 200, h, juce::Justification::centredLeft);
+    g.drawText (e.label, 32, 0, w - 210, h, juce::Justification::centredLeft);
     g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
     g.setColour (accent.withAlpha (0.8f));
-    g.drawText (e.category.toUpperCase(), w - 168, 0, 158, h, juce::Justification::centredRight);
+    g.drawText (e.category.toUpperCase(), w - 178, 0, 168, h, juce::Justification::centredRight);
 }
 
 void PresetBrowser::listBoxItemClicked (int row, const juce::MouseEvent& me)
@@ -536,27 +642,32 @@ void PresetBrowser::listBoxItemClicked (int row, const juce::MouseEvent& me)
 
     if (e.isUser)
     {
+        if (me.x >= list.getWidth() - 34)
+        {
+            e.userFile.deleteFile();
+            rebuild();
+            return;
+        }
         proc.loadUserPreset (e.userFile);
         if (onDismiss) onDismiss();
         return;
     }
 
-    // Clicking star column toggles favorite
-    if (me.x < 28 && ! e.category.isEmpty())
+    // Clicking star column toggles favorite even when category is empty
+    if (me.x < 28 && e.packName.isNotEmpty())
     {
-        const auto* pk = proc.currentPack();
-        const auto packName = (filterMode == 1) ? e.category : (pk ? pk->folder.getFileName() : juce::String());
-        if (packName.isNotEmpty())
-        {
-            const auto key = packName + "::" + e.label;
-            if (favs.count (key)) favs.erase (key); else favs.insert (key);
-            if (onFavoritesChanged) onFavoritesChanged();
-            rebuild();
-        }
+        const auto key = e.packName + "::" + e.label;
+        if (favs.count (key)) favs.erase (key); else favs.insert (key);
+        if (onFavoritesChanged) onFavoritesChanged();
+        rebuild();
         return;
     }
 
-    if (filterMode == 1 && e.packIdx >= 0)
+    if (filterMode == 1 && e.packIdx >= 0 && e.patchIdx >= 0)
+    {
+        proc.selectPack (e.packIdx, e.patchIdx, true);
+    }
+    else if (filterMode == 2 && e.packIdx >= 0)
     {
         // Resolve patch index by name in target pack
         const auto& packs = proc.packFolders();
@@ -576,18 +687,31 @@ void PresetBrowser::listBoxItemClicked (int row, const juce::MouseEvent& me)
 void PresetBrowser::mouseUp (const juce::MouseEvent& e)
 {
     const auto p = e.getPosition();
-    if (allRect.contains (p))   { filterMode = 0; rebuild(); repaint(); return; }
-    if (favRect.contains (p))   { filterMode = 1; rebuild(); repaint(); return; }
-    if (userRect.contains (p))  { filterMode = 2; rebuild(); repaint(); return; }
+    if (packRect.contains (p))  { savePromptMode = false; filterMode = 0; rebuild(); repaint(); return; }
+    if (allRect.contains (p))   { savePromptMode = false; filterMode = 1; rebuild(); repaint(); return; }
+    if (favRect.contains (p))   { savePromptMode = false; filterMode = 2; rebuild(); repaint(); return; }
+    if (userRect.contains (p))  { savePromptMode = false; filterMode = 3; rebuild(); repaint(); return; }
     if (closeRect.contains (p)) { if (onDismiss) onDismiss(); return; }
     if (saveRect.contains (p))
     {
-        const auto baseName = proc.currentPatchName().isNotEmpty() ? proc.currentPatchName() : juce::String ("Custom");
-        const auto name = baseName + " " + juce::Time::getCurrentTime().formatted ("%H%M%S");
-        proc.saveUserPreset (name);
-        filterMode = 2;
-        rebuild();
-        repaint();
+        if (savePromptMode)
+        {
+            commitSavePreset();
+        }
+        else if (search.getText().trim().isNotEmpty())
+        {
+            commitSavePreset();
+        }
+        else
+        {
+            savePromptMode = true;
+            const auto defName = (proc.currentPatchName().isNotEmpty() ? proc.currentPatchName() : juce::String ("Custom")) + " Custom";
+            search.setText (defName, false);
+            search.setTextToShowWhenEmpty ("Type preset name and press Enter...", kTextDim);
+            search.selectAll();
+            search.grabKeyboardFocus();
+            repaint();
+        }
     }
 }
 
@@ -632,8 +756,11 @@ Panel::Panel (SojuProcessor& p) : proc (p), matrixGrid (p), presetBrowser (p, fa
     setupKnob (kTone, "tone", 100.0, true);
     setupKnob (kRes, "mf_res", 0.0, true);
     setupKnob (kFEnv, "mf_fenv", 0.0, true);
+    setupKnob (kKeyTrk, "mf_keytrk", 0.0, true);
 
     setupKnob (kAttack, "attack", 0.0, true);
+    setupKnob (kDecay, "decay", 50.0, true);
+    setupKnob (kSustain, "sustain", 100.0, true);
     setupKnob (kRelease, "release", 30.0, true);
     setupKnob (kMotion, "motion", 0.0, true);
     setupKnob (kEcho, "echo", 0.0, true);
@@ -652,7 +779,12 @@ Panel::Panel (SojuProcessor& p) : proc (p), matrixGrid (p), presetBrowser (p, fa
 
     addChildComponent (matrixGrid);
 
-    presetBrowser.onDismiss = [this] { browserOpen = false; updateTabVisibility(); };
+    presetBrowser.onDismiss = [this]
+    {
+        browserOpen = false;
+        presetBrowser.dismissFocus();
+        updateTabVisibility();
+    };
     presetBrowser.onFavoritesChanged = [this] { saveFavorites(); repaint (favArea.expanded (2)); };
     addChildComponent (presetBrowser);
 
@@ -667,8 +799,8 @@ Panel::~Panel()
     stopTimer();
     attachments.clear();
     juce::Slider* all[] = {
-        &kP1, &kP2, &kP3, &kTone, &kRes, &kFEnv,
-        &kAttack, &kRelease, &kMotion, &kEcho, &kSpace,
+        &kP1, &kP2, &kP3, &kTone, &kRes, &kFEnv, &kKeyTrk,
+        &kAttack, &kDecay, &kSustain, &kRelease, &kMotion, &kEcho, &kSpace,
         &kCRise, &kCFall, &kCShape, &kCAmt, &kLRate,
         &kDrive, &kGlide, &kVolume, &kArpGate, &kArpSpice
     };
@@ -752,8 +884,12 @@ void Panel::setBrowserOpenForTests (bool open, int filterMode)
 
 void Panel::toggleBrowser (int filterMode)
 {
-    if (browserOpen)
+    if (browserOpen && presetBrowser.getFilterMode() == filterMode)
+    {
         browserOpen = false;
+        presetBrowser.dismissFocus();
+        unfocusAllComponents();
+    }
     else
     {
         browserOpen = true;
@@ -871,15 +1007,20 @@ void Panel::resized()
     kP2.setBounds (133, 171, 54, 54);
     kP3.setBounds (221, 171, 54, 54);
 
-    kTone.setBounds (337, 171, 54, 54);
-    kRes.setBounds (405, 171, 54, 54);
-    kFEnv.setBounds (473, 171, 54, 54);
+    kTone.setBounds (328, 176, 44, 44);
+    kRes.setBounds (386, 176, 44, 44);
+    kFEnv.setBounds (444, 176, 44, 44);
+    kKeyTrk.setBounds (502, 176, 44, 44);
 
-    kAttack.setBounds (571, 173, 50, 50);
-    kRelease.setBounds (629, 173, 50, 50);
-    kMotion.setBounds (693, 173, 50, 50);
-    kEcho.setBounds (750, 173, 50, 50);
-    kSpace.setBounds (807, 173, 50, 50);
+    // Card 3: Row 1 AMP ADSR (4 knobs), Row 2 MASTER FX (3 knobs)
+    kAttack.setBounds (596, 116, 38, 38);
+    kDecay.setBounds (664, 116, 38, 38);
+    kSustain.setBounds (732, 116, 38, 38);
+    kRelease.setBounds (800, 116, 38, 38);
+
+    kMotion.setBounds (604, 196, 38, 38);
+    kEcho.setBounds (699, 196, 38, 38);
+    kSpace.setBounds (794, 196, 38, 38);
 
     // Lower deck: Tab 0 Matrix & PresetBrowser overlay
     matrixGrid.setBounds (26, 308, 828, 188);
@@ -893,9 +1034,9 @@ void Panel::resized()
 
     kLRate.setBounds (406, 408, 58, 58);
 
-    kDrive.setBounds (656, 392, 50, 50);
-    kGlide.setBounds (723, 392, 50, 50);
-    kVolume.setBounds (790, 392, 50, 50);
+    kDrive.setBounds (657, 376, 48, 48);
+    kGlide.setBounds (724, 376, 48, 48);
+    kVolume.setBounds (791, 376, 48, 48);
 
     // Lower deck: Tab 2 Arp & Spice
     kArpGate.setBounds (508, 340, 66, 66);
@@ -1042,7 +1183,7 @@ void Panel::paintHeader (juce::Graphics& g)
     drawArrow (nextArea, false);
 
     drawWell (g, nameArea.toFloat());
-    if (hoverName || browserOpen)
+    if (hoverName || (browserOpen && presetBrowser.getFilterMode() != 3))
     {
         g.setColour (accent.withAlpha (0.75f));
         g.drawRoundedRectangle (nameArea.toFloat().reduced (0.5f), 4.0f, 1.0f);
@@ -1088,7 +1229,7 @@ void Panel::paintHeader (juce::Graphics& g)
     }
 
     // User Presets button
-    drawSegPill (g, userArea, "USER", browserOpen, accent, 8.0f);
+    drawSegPill (g, userArea, "USER", browserOpen && presetBrowser.getFilterMode() == 3, accent, 8.0f);
 
     paintMeter (g);
 }
@@ -1208,6 +1349,21 @@ void Panel::paintWaveformScope (juce::Graphics& g, juce::Rectangle<float> r)
         g.setColour (kTextPri);
         g.fillRect (px - 0.75f, r.getY() + 3.0f, 1.5f, r.getHeight() - 6.0f);
     }
+
+    if (proc.hasCustomSample())
+    {
+        const auto br = rootBadgeRect();
+        g.setColour (kBg.withAlpha (0.85f));
+        g.fillRoundedRectangle (br.toFloat(), 3.0f);
+        g.setColour (accent.withAlpha (0.75f));
+        g.drawRoundedRectangle (br.toFloat().reduced (0.5f), 3.0f, 1.0f);
+        g.setFont (juce::FontOptions (7.6f, juce::Font::bold));
+        g.setColour (kTextSec);
+        g.drawText ("-", rootMinusRect(), juce::Justification::centred);
+        g.drawText ("+", rootPlusRect(), juce::Justification::centred);
+        g.setColour (kTextPri);
+        g.drawText ("RT " + midiNoteName (proc.getUserSampleRoot()), br.reduced (16, 0), juce::Justification::centred);
+    }
 }
 
 void Panel::paintFilterScope (juce::Graphics& g, juce::Rectangle<float> r)
@@ -1297,10 +1453,10 @@ void Panel::paintUpperDeck (juce::Graphics& g)
     drawKnobLbl (kP2, kEngineParamNames[eng][1], txt2);
     drawKnobLbl (kP3, kEngineParamNames[eng][2], txt3);
 
-    // Card 2: FILTER + PARA/POLY toggle
+    // Card 2: FILTER + PARA/POLY toggle + KEY TRACK
     g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
     g.setColour (kTextSec);
-    g.drawText ("12dB SVF FILTER", 328, 60, 120, 12, juce::Justification::centredLeft);
+    g.drawText ("12dB SVF FILTER", 328, 60, 128, 12, juce::Justification::centredLeft);
     const bool polyF = getBoolParam ("mf_polyfilt");
     drawSegPill (g, polyFiltPill (0), "PARA", ! polyF, accent, 7.2f);
     drawSegPill (g, polyFiltPill (1), "POLY", polyF, accent, 7.2f);
@@ -1309,39 +1465,54 @@ void Panel::paintUpperDeck (juce::Graphics& g)
     static const char* ftN[3] = { "LP", "BP", "HP" };
     for (int i = 0; i < 3; ++i) drawSegPill (g, ftypePill (i), ftN[i], ft == i, accent, 8.6f);
     paintFilterScope (g, kFilterScope);
-    drawKnobLbl (kTone, "CUTOFF", toneText());
-    drawKnobLbl (kRes, "RESONANCE", juce::String (juce::roundToInt (kRes.getValue())) + "%");
-    drawKnobLbl (kFEnv, "ENV AMT", (kFEnv.getValue() >= 0.0 ? "+" : "") + juce::String (juce::roundToInt (kFEnv.getValue())) + "%");
+    auto drawCompactLbl = [&] (const juce::Slider& s, const char* lbl, const juce::String& val, float fontSz)
+    {
+        const auto b = s.getBounds();
+        g.setFont (juce::FontOptions (fontSz, juce::Font::bold));
+        g.setColour (kTextSec);
+        g.drawText (lbl, b.getX() - 12, b.getBottom() + 1, b.getWidth() + 24, 10, juce::Justification::centred);
+        g.setFont (juce::FontOptions (fontSz + 0.2f, juce::Font::bold));
+        g.setColour (accent);
+        g.drawText (val, b.getX() - 12, b.getBottom() + 10, b.getWidth() + 24, 10, juce::Justification::centred);
+    };
+    drawCompactLbl (kTone, "CUTOFF", toneText(), 7.4f);
+    drawCompactLbl (kRes, "RESONANCE", juce::String (juce::roundToInt (kRes.getValue())) + "%", 7.4f);
+    drawCompactLbl (kFEnv, "ENV AMT", (kFEnv.getValue() >= 0.0 ? "+" : "") + juce::String (juce::roundToInt (kFEnv.getValue())) + "%", 7.4f);
+    drawCompactLbl (kKeyTrk, "KEY TRACK", juce::String (juce::roundToInt (kKeyTrk.getValue())) + "%", 7.4f);
 
-    // Card 3: VOICE + AMP & FX
+    // Card 3: VOICE + 2-row AMP ADSR & MASTER FX
     g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
     g.setColour (kTextSec);
-    g.drawText ("VOICE MODE", 570, 60, 160, 12, juce::Justification::centredLeft);
-    g.drawText ("OCTAVE", 776, 60, 78, 12, juce::Justification::centred);
+    g.drawText ("VOICE MODE", 580, 58, 160, 12, juce::Justification::centredLeft);
+    g.drawText ("OCTAVE", 778, 58, 78, 12, juce::Justification::centred);
     const int vm = getParamChoice ("mf_vmode");
     static const char* vmN[4] = { "POLY", "PARA", "MONO", "UNISON" };
-    for (int i = 0; i < 4; ++i) drawSegPill (g, vmodePill (i), vmN[i], vm == i, accent, 7.6f);
-    drawSegPill (g, octMinusRect(), "-", false, accent, 11.0f);
-    drawSegPill (g, octPlusRect(), "+", false, accent, 11.0f);
+    for (int i = 0; i < 4; ++i) drawSegPill (g, vmodePill (i), vmN[i], vm == i, accent, 7.2f);
+    drawSegPill (g, octMinusRect(), "-", false, accent, 10.5f);
+    drawSegPill (g, octPlusRect(), "+", false, accent, 10.5f);
     const int oct = getParamInt ("mf_oct");
     g.setColour (kTextPri);
-    g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
-    g.drawText ((oct > 0 ? "+" : "") + juce::String (oct), 800, 79, 30, 20, juce::Justification::centred);
+    g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+    g.drawText ((oct > 0 ? "+" : "") + juce::String (oct), 802, 75, 30, 19, juce::Justification::centred);
 
     g.setColour (kLine);
-    g.fillRect (570, 114, 284, 1);
-    g.setFont (juce::FontOptions (8.2f, juce::Font::bold));
+    g.fillRect (580, 101, 276, 1);
+    g.setFont (juce::FontOptions (7.2f, juce::Font::bold));
     g.setColour (kTextDim);
-    g.drawText ("AMP ENVELOPE", 571, 134, 108, 14, juce::Justification::centred);
-    g.drawText ("MASTER FX", 693, 134, 164, 14, juce::Justification::centred);
-    g.setColour (kLine);
-    g.fillRect (686, 134, 1, 108);
+    g.drawText ("AMP ENVELOPE", 580, 104, 276, 11, juce::Justification::centred);
+    drawCompactLbl (kAttack, "ATTACK", timeText (attackSec ((float) kAttack.getValue())), 7.0f);
+    drawCompactLbl (kDecay, "DECAY", timeText (decaySec ((float) kDecay.getValue())), 7.0f);
+    drawCompactLbl (kSustain, "SUSTAIN", juce::String (juce::roundToInt (kSustain.getValue())) + "%", 7.0f);
+    drawCompactLbl (kRelease, "RELEASE", timeText (releaseSec ((float) kRelease.getValue())), 7.0f);
 
-    drawKnobLbl (kAttack, "ATTACK", timeText (attackSec ((float) kAttack.getValue())));
-    drawKnobLbl (kRelease, "RELEASE", timeText (releaseSec ((float) kRelease.getValue())));
-    drawKnobLbl (kMotion, "MOTION", juce::String (juce::roundToInt (kMotion.getValue())) + "%");
-    drawKnobLbl (kEcho, "ECHO", juce::String (juce::roundToInt (kEcho.getValue())) + "%");
-    drawKnobLbl (kSpace, "SPACE", juce::String (juce::roundToInt (kSpace.getValue())) + "%");
+    g.setColour (kLine);
+    g.fillRect (580, 178, 276, 1);
+    g.setFont (juce::FontOptions (7.2f, juce::Font::bold));
+    g.setColour (kTextDim);
+    g.drawText ("MASTER FX", 580, 183, 276, 11, juce::Justification::centred);
+    drawCompactLbl (kMotion, "MOTION", juce::String (juce::roundToInt (kMotion.getValue())) + "%", 7.0f);
+    drawCompactLbl (kEcho, "ECHO", juce::String (juce::roundToInt (kEcho.getValue())) + "%", 7.0f);
+    drawCompactLbl (kSpace, "SPACE", juce::String (juce::roundToInt (kSpace.getValue())) + "%", 7.0f);
 }
 
 void Panel::paintLowerDeck (juce::Graphics& g)
@@ -1506,6 +1677,15 @@ void Panel::paintModTab (juce::Graphics& g)
     drawLbl (kGlide, "GLIDE", gs <= 0.001f ? juce::String ("OFF") : timeText (gs));
     const float db = (float) kVolume.getValue();
     drawLbl (kVolume, "VOLUME", std::abs (db) < 0.05f ? "0.0 dB" : ((db > 0.0f ? "+" : "") + juce::String (db, 1) + " dB"));
+
+    g.setColour (kLine);
+    g.fillRect (654, 456, 188, 1);
+    g.setFont (juce::FontOptions (7.8f, juce::Font::bold));
+    g.setColour (kTextSec);
+    g.drawText ("BEND", 654, 464, 44, 20, juce::Justification::centredLeft);
+    const int br = getParamChoice ("mf_bend");
+    static const char* brN[3] = { "\xc2\xb1" "2", "\xc2\xb1" "7", "\xc2\xb1" "12" };
+    for (int i = 0; i < 3; ++i) drawSegPill (g, bendPill (i), juce::String::fromUTF8 (brN[i]), br == i, accent, 8.0f);
 }
 
 void Panel::paintArpTab (juce::Graphics& g)
@@ -1612,7 +1792,7 @@ void Panel::mouseDown (const juce::MouseEvent& e)
     dragTarget = DragTarget::None;
     dragStartPt = p;
 
-    if (kWaveScope.contains (p.toFloat()))
+    if (kWaveScope.contains (p.toFloat()) && ! (proc.hasCustomSample() && rootBadgeRect().contains (p)))
     {
         dragTarget = DragTarget::WaveScope;
         dragStartA = (float) kP1.getValue();
@@ -1667,7 +1847,7 @@ void Panel::mouseUp (const juce::MouseEvent& e)
     if (prevArea.contains (p)) { proc.stepPatch (-1); return; }
     if (nextArea.contains (p)) { proc.stepPatch (1); return; }
     if (nameArea.contains (p)) { toggleBrowser (0); return; }
-    if (userArea.contains (p)) { toggleBrowser (2); return; }
+    if (userArea.contains (p)) { toggleBrowser (3); return; }
     if (packArea.contains (p)) { showPackMenu(); return; }
     if (favArea.contains (p))  { toggleCurrentFavorite(); return; }
     if (abARect.contains (p))  { proc.switchAbSlot (0); refresh(); return; }
@@ -1675,6 +1855,11 @@ void Panel::mouseUp (const juce::MouseEvent& e)
     if (syncArea.contains (p)) { proc.toggleSync(); repaint (syncArea.expanded (2)); return; }
 
     // Upper deck buttons
+    if (proc.hasCustomSample())
+    {
+        if (rootMinusRect().contains (p)) { proc.setUserSampleRoot (proc.getUserSampleRoot() - 1); repaint (kWaveScope.toNearestInt().expanded (2)); return; }
+        if (rootPlusRect().contains (p))  { proc.setUserSampleRoot (proc.getUserSampleRoot() + 1); repaint (kWaveScope.toNearestInt().expanded (2)); return; }
+    }
     for (int i = 0; i < 3; ++i) if (playDirPill (i).contains (p)) { setParamChoice ("mf_playdir", i); return; }
     for (int i = 0; i < 5; ++i) if (enginePill (i).contains (p))  { setParamChoice ("mf_engine", i); return; }
     if (polyFiltPill (0).contains (p)) { setParamValue ("mf_polyfilt", 0.0f); return; }
@@ -1699,6 +1884,7 @@ void Panel::mouseUp (const juce::MouseEvent& e)
         for (int i = 0; i < 6; ++i) if (lshapePill (i).contains (p)) { setParamChoice ("mf_lshape", i); return; }
         if (lsyncPill().contains (p)) { toggleBoolParam ("mf_lsync"); return; }
         for (int i = 0; i < 3; ++i) if (dmodePill (i).contains (p))  { setParamChoice ("mf_dmode", i); return; }
+        for (int i = 0; i < 3; ++i) if (bendPill (i).contains (p))   { setParamChoice ("mf_bend", i); return; }
     }
     else if (activeTab == 2)
     {
@@ -1731,7 +1917,11 @@ void Panel::showPackMenu()
                         {
                             if (safeThis == nullptr) return;
                             if (r == 10000) defaultPacksFolder().revealToUser();
-                            else if (r > 0) safeThis->proc.selectPack (r - 1, 0, true);
+                            else if (r > 0)
+                            {
+                                safeThis->presetBrowser.invalidateGlobalIndex();
+                                safeThis->proc.selectPack (r - 1, 0, true);
+                            }
                         });
 }
 
