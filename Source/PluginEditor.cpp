@@ -413,7 +413,6 @@ PresetBrowser::PresetBrowser (SojuProcessor& p, std::set<juce::String>& favorite
     : proc (p), favs (favorites)
 {
     setOpaque (true);
-    setWantsKeyboardFocus (true);
 
     search.setTextToShowWhenEmpty ("Search patches, categories, or user presets...", kTextDim);
     search.setColour (juce::TextEditor::backgroundColourId, kWell);

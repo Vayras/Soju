@@ -150,6 +150,10 @@ SojuProcessor::SojuProcessor()
         for (int d = 0; d < kModDests; ++d)
             pMod[(size_t) s][(size_t) d] = params.getRawParameterValue (modParamId (s, d));
 
+    volSmooth.setCurrentAndTargetValue (1.0f);
+    cutoff.setCurrentAndTargetValue (22000.0f);
+    resSmooth.setCurrentAndTargetValue (0.707f);
+
     rescanPacks();
     if (! packs.empty())
         selectPack (0, 0, true);
