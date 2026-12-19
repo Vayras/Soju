@@ -829,6 +829,89 @@ int main()
         tmpWav.deleteFile();
     }
 
+    // Simulate damaged Akai sectors in one channel and then in both.
+    {
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getNonexistentChildFile ("soju_pad_test", "", false);
+        dir.createDirectory();
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        for (int damagedChannels : { 1, 2 })
+        {
+            juce::AudioBuffer<float> audio (2, 65536);
+            for (int i = 0; i < audio.getNumSamples(); ++i)
+            {
+                const float tone = 0.2f * std::sin (0.03f * (float) i);
+                const float step = ((i + 96) / 4096) % 2 ? 0.4f : -0.4f;
+                audio.setSample (0, i, tone + step);
+                audio.setSample (1, i, tone + (damagedChannels == 2 ? step : 0.0f));
+            }
+            juce::WavAudioFormat format;
+            auto file = dir.getChildFile (damagedChannels == 1 ? "one.wav" : "both.wav");
+            std::unique_ptr<juce::AudioFormatWriter> writer (format.createWriterFor (
+                new juce::FileOutputStream (file), kSR, 2, 16, {}, 0));
+            writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+        }
+        dir.getChildFile ("pack.json").replaceWithText (
+            R"({"name":"Meltdown","patches":[{"name":"Pop Pad","category":"Pads","zones":[)"
+            R"({"file":"one.wav","root":60,"lo":60,"hi":64},{"file":"both.wav","root":55,"lo":55,"hi":59}]}]})");
+        auto pack = soju::Pack::open (dir);
+        auto patch = pack ? pack->loadPatch (0, fm) : nullptr;
+        const bool loaded = patch && patch->zones.size() == 2;
+        check (loaded && patch->zones[0].data.getMagnitude (0, 0, 32000) < 0.21f
+                      && patch->zones[0].data.getMagnitude (0, 0, 32000) > 0.18f,
+               "Meltdown recovers one damaged channel from the good channel");
+        check (loaded && patch->zones[1].root == 60 && patch->zones[1].lo == 55 && patch->zones[1].hi == 59
+                      && patch->zones[1].data.getMagnitude (1, 0, 32000) < 0.21f,
+               "Damaged stereo zone uses its neighbour's pitch and keeps its own keys");
+        dir.deleteRecursively();
+    }
+
+    // A deliberately non-periodic cut through a sustained tone exposes a
+    // repeated loop head, a silent edge, or lost fractional wrap position.
+    for (int direction : { 0, 1 })
+    {
+        soju::SojuProcessor p;
+        p.prepareToPlay (48000.0, kBlk);
+        auto patch = makeSinePatch (220.0, 6000);
+        auto& data = patch->zones.front().data;
+        for (int i = 0; i < data.getNumSamples(); ++i)
+        {
+            const float x = 0.35f * std::sin (0.021f * (float) i);
+            data.setSample (0, i, x);
+            data.setSample (1, i, x);
+        }
+        p.setActivePatchForTests (patch);
+        setParam (p, "mf_engine", 1);
+        setParam (p, "mf_playdir", (float) direction);
+        setParam (p, "mf_p1", 34);
+        setParam (p, "mf_p2", 62);
+        setParam (p, "mf_p3", 80);
+        setParam (p, "attack", 0);
+        setParam (p, "motion", 0);
+        setParam (p, "space", 0);
+        setParam (p, "echo", 0);
+        juce::AudioBuffer<float> block (2, kBlk);
+        float prev = 0, maxStep = 0, minimum = 1;
+        for (int b = 0; b < 180; ++b)
+        {
+            juce::MidiBuffer midi;
+            if (b == 0) midi.addEvent (juce::MidiMessage::noteOn (1, 67, (juce::uint8) 110), 0);
+            p.processBlock (block, midi);
+            for (int i = 0; i < kBlk; ++i)
+            {
+                const float x = block.getSample (0, i);
+                if (b > 30)
+                    maxStep = std::max (maxStep, std::abs (x - prev));
+                prev = x;
+            }
+            if (b > 30) minimum = std::min (minimum, block.getRMSLevel (0, 0, kBlk));
+        }
+        check (maxStep < 0.015f && minimum > 0.03f, direction == 0
+            ? "Forward sample loops sustain without clicks or dips"
+            : "Reverse sample loops sustain without clicks or dips");
+    }
+
     // Force the output stage above full scale with a loud stereo chord.
     {
         soju::SojuProcessor p;

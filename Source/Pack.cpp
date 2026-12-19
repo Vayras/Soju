@@ -384,6 +384,63 @@ void computeWavePreview (Patch& patch)
     }
 }
 
+// Some legacy Meltdown exports contain unrelated 8 KiB Akai blocks after
+// the 192-byte S3000 header. Test the actual PCM, not a list of note names.
+// A healthy attack may have large slopes, but not repeatedly at this offset.
+static bool hasBrokenBlocks (const float* x, int length)
+{
+    constexpr int block = 4096, header = 96;
+    int checks = 0, jumps = 0;
+    for (int i = block - header; i + 2 < length; i += block)
+    {
+        const float jump = std::abs (x[i] - x[i - 1]);
+        const float nearby = 0.5f * (std::abs (x[i - 1] - x[i - 2]) + std::abs (x[i + 1] - x[i]));
+        if (jump > 0.025f && jump > 5.0f * nearby) ++jumps;
+        ++checks;
+    }
+    return checks >= 8 && jumps * 3 >= checks;
+}
+
+static void recoverPadZones (std::vector<Zone>& zones)
+{
+    std::vector<bool> damaged (zones.size());
+    for (size_t i = 0; i < zones.size(); ++i)
+    {
+        auto& buf = zones[i].data;
+        const int n = buf.getNumSamples();
+        const bool left = hasBrokenBlocks (buf.getReadPointer (0), n);
+        const bool right = buf.getNumChannels() == 1 ? left : hasBrokenBlocks (buf.getReadPointer (1), n);
+        if (left != right)
+            buf.copyFrom (left ? 0 : 1, 0, buf.getReadPointer (left ? 1 : 0), n);
+        damaged[i] = left && right;
+    }
+    for (size_t i = 0; i < zones.size(); ++i)
+    {
+        if (! damaged[i]) continue;
+        auto& dst = zones[i];
+        const Zone* best = nullptr;
+        int distance = 13;
+        for (size_t j = 0; j < zones.size(); ++j)
+        {
+            const auto& src = zones[j];
+            const int diff = std::abs (src.root - dst.root);
+            if (damaged[j] || diff >= distance || src.fixed || dst.fixed
+                || src.vlo != dst.vlo || src.vhi != dst.vhi || src.pan != dst.pan) continue;
+            best = &src;
+            distance = diff;
+        }
+        if (best == nullptr) continue;
+        // Retain the destination key range and mix. Transpose from the donor's
+        // recorded root and use its own loop points, including the baked fade.
+        dst.data.makeCopyOf (best->data);
+        dst.sampleRate = best->sampleRate;
+        dst.root = best->root;
+        dst.tune = best->tune;
+        dst.loopStart = best->loopStart;
+        dst.loopEnd = best->loopEnd;
+    }
+}
+
 std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManager& fm) const
 {
     auto* arr = json.getProperty ("patches", {}).getArray();
@@ -498,6 +555,8 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
             patch->zones.push_back (std::move (z));
         }
     }
+    if (name == "Meltdown" && patch->category == "Pads")
+        recoverPadZones (patch->zones);
     patch->buildKeymap();
     computeWavePreview (*patch);
     return patch;

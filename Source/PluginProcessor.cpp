@@ -1140,6 +1140,11 @@ void SojuProcessor::renderSampleVoice (Voice& v, float* L, float* R, int num,
     const float edgeAmt = doLoop ? (ctx.modP3 - 0.5f) * 2.0f : (0.5f - ctx.modP3) * 2.0f;
     const int fadeLen = juce::jlimit (16, juce::jmax (16, winLen / 3), (int) (edgeAmt * (float) winLen * 0.25f) + 32);
 
+    const bool reverse = ctx.playDirMode == PlayDir::Reverse;
+    const bool wrapLoop = doLoop && ctx.playDirMode != PlayDir::PingPong;
+    const int overlap = juce::jmin (fadeLen, (endFrame - startFrame) / 3);
+    const double period = (double) (endFrame - startFrame - overlap);
+
     if (! v.sampleLoopInit)
     {
         v.pos = (ctx.playDirMode == PlayDir::Reverse) ? (double) endFrame : (double) startFrame;
@@ -1192,29 +1197,37 @@ void SojuProcessor::renderSampleVoice (Voice& v, float* L, float* R, int num,
         float l, r;
         readZoneHermite (c0, c1, len, false, 0, len, len - 1, v.pos, l, r);
 
-        float winGain = 1.0f;
         const double distEnd = (double) endFrame - v.pos;
         const double distStart = v.pos - (double) startFrame;
-        if (doLoop && ctx.playDirMode == PlayDir::Forward && distEnd < fadeLen)
+        if (wrapLoop)
         {
-            const float a = (float) juce::jlimit (0.0, 1.0, 1.0 - distEnd / (double) fadeLen);
-            double wrapP = juce::jlimit (0.0, (double) (len - 1), (double) startFrame + ((double) fadeLen - distEnd));
-            float wl, wr;
-            readZoneHermite (c0, c1, len, false, 0, len, len - 1, wrapP, wl, wr);
-            l = l * (1.0f - a) + wl * a;
-            r = r * (1.0f - a) + wr * a;
+            const double remaining = reverse ? distStart : distEnd;
+            if (remaining < overlap)
+            {
+                // Blend into the next pass at its actual playback position.
+                // Both stereo channels share the same equal-power envelope.
+                const double nextPos = v.pos + (reverse ? period : -period);
+                float wl, wr;
+                readZoneHermite (c0, c1, len, false, 0, len, len - 1, nextPos, wl, wr);
+                const float t = (float) (1.0 - remaining / overlap);
+                const float phase = juce::MathConstants<float>::halfPi * t * t * (3.0f - 2.0f * t);
+                const float out = std::cos (phase), in = std::sin (phase);
+                l = l * out + wl * in;
+                r = r * out + wr * in;
+            }
         }
         else
         {
-            if (distStart < fadeLen) winGain *= (float) juce::jlimit (0.0, 1.0, distStart / (double) fadeLen);
-            if (distEnd < fadeLen) winGain *= (float) juce::jlimit (0.0, 1.0, distEnd / (double) fadeLen);
+            const float winGain = (float) (juce::jmin (1.0, distStart / fadeLen)
+                                         * juce::jmin (1.0, distEnd / fadeLen));
+            l *= winGain;
+            r *= winGain;
         }
 
-        l *= winGain; r *= winGain;
         if (ctx.polyFilt) v.filter.process (l, r, ctx.ftype);
         L[s] += l * e * v.panL;
         R[s] += r * e * v.panR;
-        const int dirSign = (ctx.playDirMode == PlayDir::Reverse) ? -1 : v.playDir;
+        const int dirSign = reverse ? -1 : (ctx.playDirMode == PlayDir::PingPong ? v.playDir : 1);
         v.pos += v.inc * (double) dirSign;
 
         if (ctx.playDirMode == PlayDir::PingPong)
@@ -1224,14 +1237,12 @@ void SojuProcessor::renderSampleVoice (Voice& v, float* L, float* R, int num,
         }
         else if (doLoop)
         {
-            if (ctx.playDirMode == PlayDir::Reverse)
-            {
-                if (v.pos <= (double) startFrame) v.pos = (double) endFrame - std::fmod ((double) startFrame - v.pos, (double) juce::jmax (1, winLen));
-            }
-            else if (v.pos >= (double) endFrame)
-            {
-                v.pos = (double) startFrame + std::fmod (v.pos - (double) endFrame, (double) juce::jmax (1, winLen));
-            }
+            // Skip the head already heard in the overlap and retain fractional
+            // overshoot, even when one high-pitched step spans several periods.
+            if (reverse && v.pos <= startFrame)
+                v.pos = endFrame - overlap - std::fmod (startFrame - v.pos, period);
+            else if (! reverse && v.pos >= endFrame)
+                v.pos = startFrame + overlap + std::fmod (v.pos - endFrame, period);
         }
         else if ((ctx.playDirMode == PlayDir::Reverse && v.pos <= (double) startFrame)
                  || (ctx.playDirMode == PlayDir::Forward && v.pos >= (double) endFrame))
