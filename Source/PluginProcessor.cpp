@@ -302,12 +302,15 @@ void SojuProcessor::prepareToPlay (double sampleRate, int block)
     delayBuf.clear();
     delayWrite = 0;
     fbState[0] = fbState[1] = 0;
+    tiltState[0] = tiltState[1] = 0;
 
     cutoff.reset (sr, 0.025); cutoff.setCurrentAndTargetValue (toneHz (*pTone));
     echoWet.reset (sr, 0.04); echoWet.setCurrentAndTargetValue (*pEcho / 100.0f * 0.45f);
     chorusMix.reset (sr, 0.04); chorusMix.setCurrentAndTargetValue (*pMotion / 100.0f * 0.7f);
     resSmooth.reset (sr, 0.025); resSmooth.setCurrentAndTargetValue (0.707f);
     pressSmooth.reset (sr, 0.02); pressSmooth.setCurrentAndTargetValue (0.0f);
+    tiltSmooth.reset (sr, 0.025); tiltSmooth.setCurrentAndTargetValue (0.0f);
+    curModP1 = 0.0f;
 
     const float initBeat = 60.0f / juce::jlimit (40.0f, 240.0f, hostBpm.load());
     const float initDl = (float) juce::jlimit (1, delayBuf.getNumSamples() - 2, (int) (initBeat * 0.75 * sr));
@@ -521,7 +524,17 @@ void SojuProcessor::startVoice (int note, int vel, int sampleOffset, bool legato
             v->targetPitchNote = (double) note;
             v->detuneSemitones = useUnison ? kUniDetune[u] : 0.0f;
             v->xpose = active->mapShift[note & 127];
-            v->pos = 0;
+            const bool looped = z->loopEnd > z->loopStart && z->loopStart >= 0;
+            const auto engMode = (EngineMode) juce::jlimit (0, 4, (int) std::round (pEngine->load()));
+            int startFrame = 0;
+            if (engMode == EngineMode::Classic && curModP1 > 0.002f)
+            {
+                const int maxStart = juce::jmax (0, looped ? z->loopStart : (z->data.getNumSamples() - 17));
+                startFrame = juce::jlimit (0, maxStart, (int) (curModP1 * 0.75f * (float) maxStart));
+            }
+            v->pos = (double) startFrame;
+            v->vt = (double) startFrame;
+            v->vtEnded = false;
             v->gain = vg * z->gain * active->gain * uniGain;
             const float totalPan = juce::jlimit (-1.0f, 1.0f, z->pan + (useUnison ? kUniPan[u] : 0.0f));
             v->panL = totalPan > 0 ? 1.0f - totalPan : 1.0f;
@@ -533,8 +546,6 @@ void SojuProcessor::startVoice (int note, int vel, int sampleOffset, bool legato
             v->age = ++ageCounter;
             v->stealFade = 1.0f;
             v->stealStep = 0.0f;
-            v->vt = 0;
-            v->vtEnded = false;
             v->slice = -1;
             v->xf = 0;
             v->gate = 1;
@@ -551,7 +562,6 @@ void SojuProcessor::startVoice (int note, int vel, int sampleOffset, bool legato
             v->sampleLoopInit = false;
             v->scanPos = 0.0;
 
-            const bool looped = z->loopEnd > z->loopStart && z->loopStart >= 0;
             const double loopSec = looped ? (z->loopEnd - z->loopStart + 1) / z->sampleRate : 0.0;
             const double up = (double) (note - z->root) + z->tune;
             juce::ignoreUnused (sampleOffset);
@@ -560,7 +570,7 @@ void SojuProcessor::startVoice (int note, int vel, int sampleOffset, bool legato
             {
                 const int G = juce::jmax (256, (int) (0.08 * sr)), H = G / 2;
                 const int stagger = (int) ((v->age * 97) % (uint64_t) juce::jmax (1, H / 2));
-                v->gpos[0] = v->gpos[1] = 0.0;
+                v->gpos[0] = v->gpos[1] = (double) startFrame;
                 v->gage[0] = H;
                 v->gage[1] = 0;
                 v->gon[0] = v->gon[1] = true;
@@ -569,7 +579,7 @@ void SojuProcessor::startVoice (int note, int vel, int sampleOffset, bool legato
             }
 
             juce::ADSR::Parameters ap;
-            ap.attack = juce::jmax (stolen ? 0.002f : 0.0f, attackSec (*pAttack));
+            ap.attack = juce::jmax ((stolen || startFrame > 0) ? 0.002f : 0.0f, attackSec (*pAttack));
             ap.decay = 1.0f;
             ap.sustain = 1.0f;
             ap.release = releaseSec (*pRelease);
@@ -630,7 +640,7 @@ static inline void readZoneHermite (const float* c0, const float* c1, int len, b
 }
 
 void SojuProcessor::renderClassicVoice (Voice& v, float* L, float* R, int num, bool sync, float host, float relS,
-                                        float modPitchSemi, int octaveSemi, double glideCoeff)
+                                        float fineSemi, float modPitchSemi, int octaveSemi, double glideCoeff)
 {
     const Zone& z = *v.zone;
     const int len = z.data.getNumSamples();
@@ -645,7 +655,7 @@ void SojuProcessor::renderClassicVoice (Voice& v, float* L, float* R, int num, b
     else
         v.curPitchNote = v.targetPitchNote;
 
-    const double pitchSemi = (z.fixed ? 0.0 : (v.curPitchNote - z.root)) + v.xpose + z.tune + bend + v.detuneSemitones + modPitchSemi + octaveSemi;
+    const double pitchSemi = (z.fixed ? 0.0 : (v.curPitchNote - z.root)) + v.xpose + z.tune + fineSemi + bend + v.detuneSemitones + modPitchSemi + octaveSemi;
     v.inc = std::pow (2.0, pitchSemi / 12.0) * z.sampleRate / sr;
 
     if (! v.held && ! v.sustained)
@@ -1133,7 +1143,7 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
         switch (engine)
         {
             case EngineMode::Classic:
-                renderClassicVoice (v, L, R, num, sync, host, relS, modPitchSemi, octaveSemi, glideCoeff);
+                renderClassicVoice (v, L, R, num, sync, host, relS, (modP2 - 0.5f) * 2.0f, modPitchSemi, octaveSemi, glideCoeff);
                 break;
             case EngineMode::Sample:
                 renderSampleVoice (v, L, R, num, relS, modP1, modP2, modP3, modPitchSemi, octaveSemi, glideCoeff);
@@ -1211,6 +1221,7 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float modP1 = juce::jlimit (0.0f, 1.0f, pP1->load() / 100.0f + dest[1]);
     const float modP2 = juce::jlimit (0.0f, 1.0f, pP2->load() / 100.0f + dest[2]);
     const float modP3 = juce::jlimit (0.0f, 1.0f, pP3->load() / 100.0f + dest[3]);
+    curModP1 = modP1;
     const float modPitchSemi = dest[0] * 24.0f;
     const auto vmode = (VoiceMode) juce::jlimit (0, 3, (int) std::round (pVMode->load()));
     const float glideSec = glideTimeSec (pGlide->load() / 100.0f);
@@ -1291,6 +1302,30 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     juce::dsp::AudioBlock<float> block (buffer);
     juce::dsp::ProcessContextReplacing<float> ctx (block);
     hp.process (ctx);
+
+    // Classic mode TILT EQ (-6 dB .. +6 dB around 900 Hz; completely bypassed at neutral 50%)
+    const float tiltTarget = (engine == EngineMode::Classic) ? (modP3 - 0.5f) * 2.0f : 0.0f;
+    tiltSmooth.setTargetValue (tiltTarget);
+    if (std::abs (tiltTarget) > 0.002f || std::abs (tiltSmooth.getCurrentValue()) > 0.002f)
+    {
+        const float a = std::exp (-2.0f * juce::MathConstants<float>::pi * 900.0f / (float) sr);
+        auto* d0 = buffer.getWritePointer (0);
+        auto* d1 = buffer.getWritePointer (1);
+        for (int s = 0; s < n; ++s)
+        {
+            const float t = tiltSmooth.getNextValue();
+            const float gHi = std::pow (2.0f, t * 0.5f);
+            const float gLo = 1.0f / gHi;
+            tiltState[0] = d0[s] + a * (tiltState[0] - d0[s]);
+            tiltState[1] = d1[s] + a * (tiltState[1] - d1[s]);
+            d0[s] = tiltState[0] * gLo + (d0[s] - tiltState[0]) * gHi;
+            d1[s] = tiltState[1] * gLo + (d1[s] - tiltState[1]) * gHi;
+        }
+    }
+    else
+    {
+        tiltSmooth.skip (n);
+    }
 
     // MicroFreak 12 dB/oct SVF filter (LP / BP / HP + Resonance + Env Amt + Mod Matrix)
     const auto ftype = (FilterType) juce::jlimit (0, 2, (int) std::round (pFType->load()));

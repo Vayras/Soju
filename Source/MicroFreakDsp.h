@@ -16,8 +16,15 @@ enum class ArpMode : int { Up = 0, Order, Random, Pattern };
 static constexpr int kModSources = 5;
 static constexpr int kModDests = 7;
 
-inline constexpr const char* kModSourceNames[kModSources] = { "CYC", "ENV", "LFO", "PRS", "K/V" };
-inline constexpr const char* kModDestNames[kModDests] = { "PITCH", "P1", "P2", "P3", "CUT", "RES", "FX" };
+inline constexpr const char* kModSourceNames[kModSources] = { "CYC ENV", "AMP ENV", "LFO", "AT / MOD", "KEY / VEL" };
+inline constexpr const char* kModDestNames[kModDests] = { "PITCH", "START", "FINE", "TILT", "CUTOFF", "RES", "FX" };
+inline constexpr const char* kEngineParamNames[5][3] = {
+    { "START", "FINE",    "TILT"   },
+    { "START", "LENGTH",  "LOOP"   },
+    { "SCAN",  "SIZE",    "CHAOS"  },
+    { "POS",   "DENSITY", "SPREAD" },
+    { "START", "RATE",    "DECAY"  }
+};
 inline constexpr const char* kEngineNames[5] = { "Classic", "Sample", "Scan Grains", "Cloud Grains", "Hit Grains" };
 inline constexpr const char* kArpRateNames[6] = { "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" };
 inline constexpr double kArpRateBeats[6] = { 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125 };

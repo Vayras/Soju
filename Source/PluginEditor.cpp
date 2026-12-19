@@ -25,10 +25,20 @@ static const juce::Rectangle<float> kFilterScope (328.0f, 105.0f, 208.0f, 60.0f)
 
 static const char* kTabNames[3] = { "MOD MATRIX", "CYC ENV & LFO", "ARP & SPICE" };
 
-// Hit regions
-static inline juce::Rectangle<int> enginePill (int i)  { return { 27 + i * 54, 79, 50, 20 }; }
+// Hit regions (full readable names, zero awkward abbreviations)
+static inline juce::Rectangle<int> enginePill (int i)
+{
+    static constexpr int xs[5] = { 26, 89, 148, 199, 254 };
+    static constexpr int ws[5] = { 58, 54,  46,  50,  40 };
+    return { xs[i], 79, ws[i], 20 };
+}
 static inline juce::Rectangle<int> ftypePill (int i)   { return { 328 + i * 71, 79, 66, 20 }; }
-static inline juce::Rectangle<int> vmodePill (int i)   { return { 570 + i * 49, 79, 45, 20 }; }
+static inline juce::Rectangle<int> vmodePill (int i)
+{
+    static constexpr int xs[4] = { 570, 618, 666, 716 };
+    static constexpr int ws[4] = {  44,  44,  46,  50 };
+    return { xs[i], 79, ws[i], 20 };
+}
 static inline juce::Rectangle<int> octMinusRect()      { return { 776, 79, 22, 20 }; }
 static inline juce::Rectangle<int> octPlusRect()       { return { 832, 79, 22, 20 }; }
 
@@ -159,7 +169,9 @@ void KnobLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, 
     const auto c = r.getCentre();
     const float R = juce::jmin (r.getWidth(), r.getHeight()) * 0.5f - 2.0f;
     const float ang = a0 + pos * (a1 - a0);
-    const bool bipolar = s.getMinimum() < -0.01;
+    const bool bipolar = s.getMinimum() < -0.01
+                      || s.getComponentID() == "mf_p2_bipolar"
+                      || s.getComponentID() == "mf_p3_bipolar";
     const float midAng = 0.5f * (a0 + a1);
     const bool hot = s.isMouseOverOrDragging();
 
@@ -197,12 +209,19 @@ void KnobLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, 
 // ============================================================
 // ModMatrixGrid — Always-open minimal Arturia 5x7 matrix
 // ============================================================
-static constexpr int kMatLabelW = 74, kMatHdrH = 24;
+static constexpr int kMatLabelW = 86, kMatHdrH = 24;
 
 ModMatrixGrid::ModMatrixGrid (SojuProcessor& p) : proc (p)
 {
     setOpaque (true);
     setRepaintsOnMouseActivity (true);
+}
+
+const char* ModMatrixGrid::destName (int dst) const noexcept
+{
+    if (dst >= 1 && dst <= 3)
+        return kEngineParamNames[juce::jlimit (0, 4, engineIdx)][dst - 1];
+    return kModDestNames[juce::jlimit (0, kModDests - 1, dst)];
 }
 
 bool ModMatrixGrid::hitCell (juce::Point<int> p, int& src, int& dst) const noexcept
@@ -244,7 +263,7 @@ juce::String ModMatrixGrid::readoutText() const
     const int d = dragDst >= 0 ? dragDst : selDst;
     if (s < 0 || d < 0) return "DRAG +/-100%  |  DBL-CLICK RESET";
     const float v = getDepth (s, d);
-    return juce::String (kModSourceNames[s]) + " -> " + juce::String (kModDestNames[d]) + "  "
+    return juce::String (kModSourceNames[s]) + " -> " + juce::String (destName (d)) + "  "
            + (v >= 0.0f ? "+" : "") + juce::String (v, 0) + "%";
 }
 
@@ -262,7 +281,7 @@ void ModMatrixGrid::paint (juce::Graphics& g)
     {
         const bool activeCol = (hiD == d);
         g.setColour (activeCol ? accent : kTextSec);
-        g.drawText (kModDestNames[d], kMatLabelW + d * cw, 0, cw, kMatHdrH, juce::Justification::centred);
+        g.drawText (destName (d), kMatLabelW + d * cw, 0, cw, kMatHdrH, juce::Justification::centred);
     }
 
     for (int s = 0; s < kModSources; ++s)
@@ -279,11 +298,11 @@ void ModMatrixGrid::paint (juce::Graphics& g)
 
         // Minimal live source bar
         g.setColour (kLine);
-        g.fillRect (18.0f, (float) (y + ch - 8), 44.0f, 2.0f);
+        g.fillRect (18.0f, (float) (y + ch - 8), 54.0f, 2.0f);
         if (lvl > 0.01f)
         {
             g.setColour (accent);
-            g.fillRect (18.0f, (float) (y + ch - 8), 44.0f * lvl, 2.0f);
+            g.fillRect (18.0f, (float) (y + ch - 8), 54.0f * lvl, 2.0f);
         }
 
         for (int d = 0; d < kModDests; ++d)
@@ -439,6 +458,11 @@ void Panel::refresh()
         look.accent = pk->accent;
         matrixGrid.setAccent (pk->accent);
     }
+    const int eng = juce::jlimit (0, 4, getParamChoice ("mf_engine"));
+    shownEngine = eng;
+    matrixGrid.setEngineIndex (eng);
+    kP2.setComponentID (eng == 0 ? "mf_p2_bipolar" : "");
+    kP3.setComponentID (eng == 0 ? "mf_p3_bipolar" : "");
     hasWave = proc.getWaveformPreview (waveBins, waveLoopS, waveLoopE);
     repaint();
 }
@@ -452,6 +476,16 @@ void Panel::setTabForTests (int tab)
 
 void Panel::timerCallback()
 {
+    const int eng = juce::jlimit (0, 4, getParamChoice ("mf_engine"));
+    if (eng != shownEngine)
+    {
+        shownEngine = eng;
+        matrixGrid.setEngineIndex (eng);
+        kP2.setComponentID (eng == 0 ? "mf_p2_bipolar" : "");
+        kP3.setComponentID (eng == 0 ? "mf_p3_bipolar" : "");
+        repaint (kEngineCard.toNearestInt().expanded (2));
+    }
+
     auto nm = proc.currentPatchName() + (proc.isLoading() ? "*" : "");
     if (nm != shownName) { shownName = nm; refresh(); }
 
@@ -598,7 +632,7 @@ juce::String Panel::toneText() const
 {
     const float v = (float) kTone.getValue();
     const float hz = toneHz (v);
-    return v >= 99.9f ? juce::String ("OPEN") : (hz >= 1000.0f ? juce::String (hz / 1000.0f, 1) + "k" : juce::String (juce::roundToInt (hz)));
+    return v >= 99.9f ? juce::String ("OPEN") : (hz >= 1000.0f ? juce::String (hz / 1000.0f, 1) + " kHz" : juce::String (juce::roundToInt (hz)) + " Hz");
 }
 
 juce::String Panel::timeText (float sec) const
@@ -748,14 +782,24 @@ void Panel::paintWaveformScope (juce::Graphics& g, juce::Rectangle<float> r)
     const float cy = r.getCentreY(), hh = r.getHeight() * 0.40f;
 
     // Active playback region
-    if (eng == 0 && waveLoopS >= 0.0f && waveLoopE > waveLoopS)
+    if (eng == 0)
     {
-        const float lx = x0 + waveLoopS * w, lw = juce::jmax (3.0f, (waveLoopE - waveLoopS) * w);
-        g.setColour (accent.withAlpha (0.14f));
-        g.fillRect (lx, r.getY() + 2.0f, lw, r.getHeight() - 4.0f);
-        g.setColour (accent.withAlpha (0.7f));
-        g.fillRect (lx, r.getY() + 2.0f, 1.0f, r.getHeight() - 4.0f);
-        g.fillRect (lx + lw, r.getY() + 2.0f, 1.0f, r.getHeight() - 4.0f);
+        if (waveLoopS >= 0.0f && waveLoopE > waveLoopS)
+        {
+            const float lx = x0 + waveLoopS * w, lw = juce::jmax (3.0f, (waveLoopE - waveLoopS) * w);
+            g.setColour (accent.withAlpha (0.14f));
+            g.fillRect (lx, r.getY() + 2.0f, lw, r.getHeight() - 4.0f);
+            g.setColour (accent.withAlpha (0.7f));
+            g.fillRect (lx, r.getY() + 2.0f, 1.0f, r.getHeight() - 4.0f);
+            g.fillRect (lx + lw, r.getY() + 2.0f, 1.0f, r.getHeight() - 4.0f);
+        }
+        if (p1 > 0.005f)
+        {
+            const float maxFrac = (waveLoopS > 0.0f) ? waveLoopS : 1.0f;
+            const float sx = x0 + p1 * 0.75f * maxFrac * w;
+            g.setColour (accent);
+            g.fillRect (sx, r.getY() + 2.0f, 1.5f, r.getHeight() - 4.0f);
+        }
     }
     else if (eng == 1)
     {
@@ -857,24 +901,51 @@ void Panel::paintUpperDeck (juce::Graphics& g)
         g.drawText (val, b.getX() - 10, b.getBottom() + 12, b.getWidth() + 20, 12, juce::Justification::centred);
     };
 
-    // Card 1: ENGINE
+    // Card 1: ENGINE (full clear mode names + real active macro controls in all 5 modes)
     g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
     g.setColour (kTextSec);
-    g.drawText ("ENGINE", 27, 62, 160, 12, juce::Justification::centredLeft);
+    g.drawText ("ENGINE", 26, 62, 160, 12, juce::Justification::centredLeft);
     const int eng = juce::jlimit (0, 4, getParamChoice ("mf_engine"));
-    static const char* engN[5] = { "CLSC", "SMPL", "SCAN", "CLOUD", "HIT" };
+    static const char* engN[5] = { "CLASSIC", "SAMPLE", "SCAN", "CLOUD", "HIT" };
     for (int i = 0; i < 5; ++i) drawSegPill (g, enginePill (i), engN[i], eng == i, accent, 7.6f);
     paintWaveformScope (g, kWaveScope);
-    static const char* pLabels[5][3] = {
-        { "P1", "P2", "P3" },
-        { "START", "LENGTH", "LOOP" },
-        { "SCAN", "SIZE", "CHAOS" },
-        { "POS", "DENSITY", "SPREAD" },
-        { "START", "RATE", "DECAY" }
-    };
-    drawKnobLbl (kP1, pLabels[eng][0], juce::String (juce::roundToInt (kP1.getValue())) + "%", eng == 0);
-    drawKnobLbl (kP2, pLabels[eng][1], juce::String (juce::roundToInt (kP2.getValue())) + "%", eng == 0);
-    drawKnobLbl (kP3, pLabels[eng][2], juce::String (juce::roundToInt (kP3.getValue())) + "%", eng == 0);
+
+    const float v1 = (float) kP1.getValue() / 100.0f;
+    const float v2 = (float) kP2.getValue() / 100.0f;
+    const float v3 = (float) kP3.getValue() / 100.0f;
+    juce::String txt1 = juce::String (juce::roundToInt (v1 * 100.0f)) + "%";
+    juce::String txt2, txt3;
+    if (eng == 0) // Classic: START / FINE / TILT
+    {
+        const int ct = juce::roundToInt ((v2 - 0.5f) * 200.0f);
+        txt2 = ct == 0 ? "0 ct" : ((ct > 0 ? "+" : "") + juce::String (ct) + " ct");
+        const float tiltDb = (v3 - 0.5f) * 12.0f;
+        txt3 = std::abs (tiltDb) < 0.1f ? juce::String ("FLAT") : ((tiltDb > 0.0f ? "+" : "") + juce::String (tiltDb, 1) + " dB");
+    }
+    else if (eng == 1) // Sample: START / LENGTH / LOOP
+    {
+        txt2 = juce::String (juce::roundToInt (v2 * 100.0f)) + "%";
+        txt3 = v3 > 0.5f ? "LOOP" : "1-SHOT";
+    }
+    else if (eng == 2) // Scan: SCAN / SIZE / CHAOS
+    {
+        txt2 = juce::String (juce::roundToInt (15.0f + v2 * 235.0f)) + " ms";
+        txt3 = juce::String (juce::roundToInt (v3 * 100.0f)) + "%";
+    }
+    else if (eng == 3) // Cloud: POS / DENSITY / SPREAD
+    {
+        txt2 = juce::String (1.0f + v2 * 3.0f, 1) + "x";
+        txt3 = juce::String (juce::roundToInt (v3 * 100.0f)) + "%";
+    }
+    else // Hit: START / RATE / DECAY
+    {
+        txt2 = juce::String (2.0f + v2 * 22.0f, 1) + " Hz";
+        txt3 = juce::String (juce::roundToInt (v3 * 100.0f)) + "%";
+    }
+
+    drawKnobLbl (kP1, kEngineParamNames[eng][0], txt1, false);
+    drawKnobLbl (kP2, kEngineParamNames[eng][1], txt2, false);
+    drawKnobLbl (kP3, kEngineParamNames[eng][2], txt3, false);
 
     // Card 2: FILTER
     g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
@@ -885,7 +956,7 @@ void Panel::paintUpperDeck (juce::Graphics& g)
     for (int i = 0; i < 3; ++i) drawSegPill (g, ftypePill (i), ftN[i], ft == i, accent, 8.6f);
     paintFilterScope (g, kFilterScope);
     drawKnobLbl (kTone, "CUTOFF", toneText());
-    drawKnobLbl (kRes, "RES", juce::String (juce::roundToInt (kRes.getValue())) + "%");
+    drawKnobLbl (kRes, "RESONANCE", juce::String (juce::roundToInt (kRes.getValue())) + "%");
     drawKnobLbl (kFEnv, "ENV AMT", (kFEnv.getValue() >= 0.0 ? "+" : "") + juce::String (juce::roundToInt (kFEnv.getValue())) + "%");
 
     // Card 3: VOICE + AMP & FX
@@ -894,8 +965,8 @@ void Panel::paintUpperDeck (juce::Graphics& g)
     g.drawText ("VOICE MODE", 570, 62, 160, 12, juce::Justification::centredLeft);
     g.drawText ("OCTAVE", 776, 62, 78, 12, juce::Justification::centred);
     const int vm = getParamChoice ("mf_vmode");
-    static const char* vmN[4] = { "POLY", "PARA", "MONO", "UNI" };
-    for (int i = 0; i < 4; ++i) drawSegPill (g, vmodePill (i), vmN[i], vm == i, accent, 8.2f);
+    static const char* vmN[4] = { "POLY", "PARA", "MONO", "UNISON" };
+    for (int i = 0; i < 4; ++i) drawSegPill (g, vmodePill (i), vmN[i], vm == i, accent, 7.6f);
     drawSegPill (g, octMinusRect(), "-", false, accent, 11.0f);
     drawSegPill (g, octPlusRect(), "+", false, accent, 11.0f);
     const int oct = getParamInt ("mf_oct");
@@ -1034,7 +1105,7 @@ void Panel::paintModTab (juce::Graphics& g)
     drawLbl (kCRise, "RISE", timeText (cycTimeSec ((float) kCRise.getValue() / 100.0f)));
     drawLbl (kCFall, "FALL", timeText (cycTimeSec ((float) kCFall.getValue() / 100.0f)));
     drawLbl (kCShape, "SHAPE", juce::String (juce::roundToInt (kCShape.getValue())) + "%");
-    drawLbl (kCAmt, "AMT", juce::String (juce::roundToInt (kCAmt.getValue())) + "%");
+    drawLbl (kCAmt, "AMOUNT", juce::String (juce::roundToInt (kCAmt.getValue())) + "%");
 
     // LFO
     g.setFont (juce::FontOptions (8.5f, juce::Font::bold));

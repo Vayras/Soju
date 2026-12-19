@@ -379,6 +379,29 @@ int main()
         check (ms < 250.0, msg);
     }
 
+    // 11. Classic mode START, FINE, TILT controls
+    std::printf ("11. Classic mode START / FINE / TILT macros\n");
+    {
+        auto renderClassic = [] (float p1, float p2, float p3) -> Stats
+        {
+            soju::SojuProcessor p;
+            p.prepareToPlay (kSR, kBlk);
+            p.setActivePatchForTests (makeSinePatch (220.0, 44100));
+            setParam (p, "mf_engine", 0.0f);
+            setParam (p, "mf_p1", p1);
+            setParam (p, "mf_p2", p2);
+            setParam (p, "mf_p3", p3);
+            return renderNotes (p, { 60 }, 90);
+        };
+        const auto sBase  = renderClassic (0.0f, 50.0f, 50.0f);
+        const auto sStart = renderClassic (60.0f, 50.0f, 50.0f);
+        const auto sFine  = renderClassic (0.0f, 95.0f, 50.0f);
+        const auto sTilt  = renderClassic (0.0f, 50.0f, 95.0f);
+        check (sBase.finite && sStart.finite && sFine.finite && sTilt.finite, "Classic START/FINE/TILT outputs stay finite");
+        check (std::abs (sFine.zeroCrossings - sBase.zeroCrossings) > 5, "Classic FINE shifts pitch measurably");
+        check (std::abs (sTilt.rms - sBase.rms) > 0.005f, "Classic TILT shapes tonal balance measurably");
+    }
+
     std::printf ("\nResult: %d passed, %d failed\n", gPasses, gFails);
     return gFails == 0 ? 0 : 1;
 }

@@ -26,6 +26,7 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     void setAccent (juce::Colour c) { accent = c; repaint(); }
+    void setEngineIndex (int idx) { if (engineIdx != idx) { engineIdx = idx; repaint(); } }
     void clearAll();
     juce::String readoutText() const;
 
@@ -33,9 +34,11 @@ private:
     bool hitCell (juce::Point<int> p, int& src, int& dst) const noexcept;
     float getDepth (int src, int dst) const;
     void setDepth (int src, int dst, float val);
+    const char* destName (int dst) const noexcept;
 
     SojuProcessor& proc;
     juce::Colour accent { 0xffffb35c };
+    int engineIdx = 0;
     int selSrc = -1, selDst = -1;
     int dragSrc = -1, dragDst = -1;
     int dragStartY = 0;
@@ -113,7 +116,7 @@ private:
     float shownTempo = 0.0f;
     float shownPeakL = 0.0f, shownPeakR = 0.0f;
     float shownModLvl[kModSources] {};
-    int shownVoices = 0, shownArpStep = -1;
+    int shownVoices = 0, shownArpStep = -1, shownEngine = -1;
     bool shownSync = true, shownLoops = false;
     juce::String shownName;
 

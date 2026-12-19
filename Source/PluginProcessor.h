@@ -121,7 +121,7 @@ private:
                        EngineMode engine, float modP1, float modP2, float modP3,
                        float modPitchSemi, float glideSec, int octaveSemi, VoiceMode vmode);
     void renderClassicVoice (Voice&, float* L, float* R, int num, bool sync, float host, float relS,
-                             float modPitchSemi, int octaveSemi, double glideCoeff);
+                             float fineSemi, float modPitchSemi, int octaveSemi, double glideCoeff);
     void renderSampleVoice (Voice&, float* L, float* R, int num, float relS,
                             float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff);
     void renderGranularVoice (Voice&, EngineMode engine, float* L, float* R, int num, float relS,
@@ -174,11 +174,13 @@ private:
     juce::AudioBuffer<float> delayBuf;
     int delayWrite = 0;
     float fbState[2] { 0, 0 };
+    float tiltState[2] { 0, 0 };
+    float curModP1 = 0.0f;
     float lastSpaceParam = -1.0f;
     float lastChorusMix = -1.0f;
     int reverbTailSamples = 0;
     int echoTailSamples = 0;
-    juce::SmoothedValue<float> cutoff, echoWet, chorusMix, delaySampsL, delaySampsR, resSmooth, pressSmooth;
+    juce::SmoothedValue<float> cutoff, echoWet, chorusMix, delaySampsL, delaySampsR, resSmooth, pressSmooth, tiltSmooth;
 
     // Cached raw parameter pointers (existing)
     std::atomic<float>* pTone = nullptr;

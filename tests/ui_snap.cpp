@@ -110,6 +110,14 @@ int main()
     ed.setTabForTests (2);
     saveSnap (ed, "/tmp/soju_arturia_arp.png");
 
+    // Also render Classic mode showing START / FINE / TILT + dynamic matrix headers
+    setP (proc, "mf_engine", 0.0f);
+    setP (proc, "mf_p1", 32.0f);
+    setP (proc, "mf_p2", 62.0f);
+    setP (proc, "mf_p3", 73.0f);
+    ed.setTabForTests (0);
+    saveSnap (ed, "/tmp/soju_arturia_classic.png");
+
     // Also render Bass Legends amber accent on default Matrix tab
     if (blIdx >= 0 && blIdx != drIdx)
     {
