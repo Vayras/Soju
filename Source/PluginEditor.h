@@ -42,7 +42,7 @@ private:
     float dragStartVal = 0.0f;
 };
 
-// Everything is laid out at fixed 812 x 270 (compact) or 812 x 540 (expanded) and scaled uniformly.
+// Everything is laid out at fixed 812 x 270 (compact) or 812 x 560 (expanded) and scaled uniformly.
 class Panel : public juce::Component, private juce::Timer
 {
 public:
@@ -58,10 +58,11 @@ public:
 
     bool isExpanded() const noexcept { return expanded; }
     int currentHeight() const noexcept { return expanded ? H_EXP : H; }
+    void setDrawerStateForTests (bool exp, int tab);
 
     std::function<void (bool)> onToggleExpand;
 
-    static constexpr int W = 812, H = 270, H_EXP = 540;
+    static constexpr int W = 812, H = 270, H_EXP = 560;
 
 private:
     void timerCallback() override;
@@ -74,12 +75,15 @@ private:
     int getParamInt (const char* id) const;
     void toggleBoolParam (const char* id);
     bool getBoolParam (const char* id) const;
-    void setupDrawerKnob (juce::Slider& s, const char* paramId);
+    void setupDrawerKnob (juce::Slider& s, const char* paramId, double defaultVal);
     juce::String valueText (int knob) const;
-    juce::String drawerKnobText (const juce::Slider& s, const char* unit) const;
+    void paintMeter (juce::Graphics& g);
     void paintDrawer (juce::Graphics& g);
     void paintEngineTab (juce::Graphics& g);
+    void paintWaveformOled (juce::Graphics& g, juce::Rectangle<float> r);
     void paintFilterModTab (juce::Graphics& g);
+    void paintFilterCurveOled (juce::Graphics& g, juce::Rectangle<float> r);
+    void paintCycEnvOled (juce::Graphics& g, juce::Rectangle<float> r);
     void paintMatrixTab (juce::Graphics& g);
     void paintArpTab (juce::Graphics& g);
 
@@ -89,7 +93,7 @@ private:
     // Top panel 6 main knobs
     std::array<juce::Slider, 6> knobs;
 
-    // Drawer knobs (created before attachments so attachments destroy first)
+    // Drawer knobs (declared before attachments so attachments destroy first)
     juce::Slider kP1, kP2, kP3, kGlide;
     juce::Slider kRes, kFEnv, kCRise, kCFall, kCShape, kCAmt, kLRate;
     juce::Slider kArpGate, kArpSpice;
@@ -97,12 +101,28 @@ private:
 
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> attachments;
 
-    juce::Rectangle<int> packArea { 92, 14, 190, 34 }, nameArea { 300, 8, 360, 46 }, prevArea { 668, 14, 34, 34 }, nextArea { 706, 14, 34, 34 },
-                           freakArea { 576, 244, 78, 22 }, syncArea { 662, 244, 132, 22 };
+    // Top deck hit regions
+    juce::Rectangle<int> packArea  { 94, 15, 178, 34 },
+                         nameArea  { 282, 8, 314, 48 },
+                         prevArea  { 604, 16, 30, 32 },
+                         nextArea  { 638, 16, 30, 32 },
+                         meterArea { 726, 12, 68, 40 },
+                         freakArea { 572, 244, 82, 22 },
+                         syncArea  { 662, 244, 130, 22 };
+
     int hoverKnob = -1, dragKnob = -1;
     bool hoverName = false, hoverPack = false, hoverSync = false, hoverFreak = false;
-    float shownTempo = 0; bool shownSync = true, shownLoops = false;
+    float shownTempo = 0.0f;
+    float shownPeakL = 0.0f, shownPeakR = 0.0f;
+    int shownVoices = 0;
+    bool shownSync = true, shownLoops = false;
     juce::String shownName;
+
+    // Cached waveform preview (updated on message thread in refresh())
+    std::array<float, Patch::kWaveBins> waveBins {};
+    float waveLoopS = -1.0f, waveLoopE = -1.0f;
+    bool hasWave = false;
+    float animPhase = 0.0f;
 
     bool expanded = false;
     int activeTab = 0; // 0=Engine, 1=Filter&Mod, 2=Matrix, 3=Arp
@@ -115,7 +135,8 @@ public:
     explicit SojuEditor (SojuProcessor&);
     ~SojuEditor() override;
     void resized() override;
-    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff0e1014)); }
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff0a0b0f)); }
+    void setDrawerStateForTests (bool expanded, int tab);
 
 private:
     void applyPanelSize (bool expanded);

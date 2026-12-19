@@ -353,6 +353,48 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
         }
     }
     patch->buildKeymap();
+    // Precompute immutable 96-bin peak waveform preview on the loader thread (zero audio-thread work).
+    if (! patch->zones.empty())
+    {
+        const Zone* rep = &patch->zones.front();
+        for (const auto& z : patch->zones)
+        {
+            if (z.lo <= 54 && z.hi >= 48) { rep = &z; break; }
+            if (z.lo <= 60 && z.hi >= 60) { rep = &z; }
+        }
+        const int n = rep->data.getNumSamples();
+        const int nch = rep->data.getNumChannels();
+        if (n > 0 && nch > 0)
+        {
+            float maxPk = 0.0f;
+            for (int b = 0; b < Patch::kWaveBins; ++b)
+            {
+                const int s0 = (int) ((long long) b * n / Patch::kWaveBins);
+                const int s1 = juce::jmax (s0 + 1, (int) ((long long) (b + 1) * n / Patch::kWaveBins));
+                float pk = 0.0f;
+                const int stride = juce::jmax (1, (s1 - s0) / 64);
+                for (int i = s0; i < juce::jmin (n, s1); i += stride)
+                {
+                    float v = 0.0f;
+                    for (int ch = 0; ch < nch; ++ch)
+                        v = juce::jmax (v, std::abs (rep->data.getSample (ch, i)));
+                    if (v > pk) pk = v;
+                }
+                patch->wavePreview[(size_t) b] = pk;
+                if (pk > maxPk) maxPk = pk;
+            }
+            if (maxPk > 1e-5f)
+            {
+                const float inv = 1.0f / maxPk;
+                for (auto& v : patch->wavePreview) v *= inv;
+            }
+            if (rep->loopEnd > rep->loopStart && rep->loopStart >= 0 && rep->loopEnd < n)
+            {
+                patch->waveLoopStart01 = (float) rep->loopStart / (float) n;
+                patch->waveLoopEnd01   = (float) rep->loopEnd / (float) n;
+            }
+        }
+    }
     return patch;
 }
 } // namespace soju

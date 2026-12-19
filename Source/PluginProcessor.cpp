@@ -149,6 +149,21 @@ bool SojuProcessor::isBusesLayoutSupported (const BusesLayout& l) const
         && l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
 }
 
+bool SojuProcessor::getWaveformPreview (std::array<float, Patch::kWaveBins>& out, float& loopStart01, float& loopEnd01) const
+{
+    const juce::SpinLock::ScopedLockType sl (swapLock);
+    if (! active || active->zones.empty())
+    {
+        out.fill (0.0f);
+        loopStart01 = loopEnd01 = -1.0f;
+        return false;
+    }
+    out = active->wavePreview;
+    loopStart01 = active->waveLoopStart01;
+    loopEnd01 = active->waveLoopEnd01;
+    return true;
+}
+
 bool SojuProcessor::isFreakActive() const
 {
     if (pEngine->load() > 0.5f || pFType->load() > 0.5f || pRes->load() > 0.5f
@@ -1399,18 +1414,52 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     buffer.applyGain (juce::Decibels::decibelsToGain (pVolume->load()));
     // gentle soft clip above about -2 dBFS so dense chords never hard-clip
+    float blkPkL = 0.0f, blkPkR = 0.0f;
     for (int ch = 0; ch < 2; ++ch)
     {
         auto* d = buffer.getWritePointer (ch);
+        float pk = 0.0f;
         for (int s = 0; s < n; ++s)
         {
-            const float x = d[s];
+            float x = d[s];
             const float ax = std::abs (x);
-            if (! std::isfinite (x)) d[s] = 0.0f;
+            if (! std::isfinite (x)) x = 0.0f;
             else if (ax > 0.8f)
-                d[s] = std::copysign (0.8f + 0.2f * std::tanh ((ax - 0.8f) / 0.2f), x);
+                x = std::copysign (0.8f + 0.2f * std::tanh ((ax - 0.8f) / 0.2f), x);
+            d[s] = x;
+            const float absOut = std::abs (x);
+            if (absOut > pk) pk = absOut;
+        }
+        if (ch == 0) blkPkL = pk;
+        else blkPkR = pk;
+    }
+
+    // Lock-free UI telemetry: stereo peak meters with smooth decay + active voice count & playhead
+    const float decay = std::exp (-((float) n / (float) sr) / 0.14f);
+    uiPeakL.store (juce::jmax (blkPkL, uiPeakL.load (std::memory_order_relaxed) * decay), std::memory_order_relaxed);
+    uiPeakR.store (juce::jmax (blkPkR, uiPeakR.load (std::memory_order_relaxed) * decay), std::memory_order_relaxed);
+
+    int activeCount = 0;
+    uint64_t newestAge = 0;
+    float playPos = -1.0f;
+    for (const auto& v : voices)
+    {
+        if (! v.active()) continue;
+        ++activeCount;
+        if (v.age >= newestAge && v.zone != nullptr)
+        {
+            newestAge = v.age;
+            const int zlen = v.zone->data.getNumSamples();
+            if (zlen > 0)
+            {
+                const double rawPos = (v.vt > 0.0) ? v.vt : v.pos;
+                playPos = juce::jlimit (0.0f, 1.0f, (float) (rawPos / (double) zlen));
+            }
         }
     }
+    uiActiveVoices.store (activeCount, std::memory_order_relaxed);
+    uiPlayPos.store (playPos, std::memory_order_relaxed);
+
     midi.clear();
 }
 

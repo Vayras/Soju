@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_graphics/juce_graphics.h>
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -44,6 +45,10 @@ struct Patch
     bool hasLoops = false;          // some zone carries a tempo: follows the host when sync is on
     PatchDefaults defaults;
     std::vector<Zone> zones;
+    static constexpr int kWaveBins = 96;
+    std::array<float, kWaveBins> wavePreview {};
+    float waveLoopStart01 = -1.0f, waveLoopEnd01 = -1.0f;
+
     // every key plays: keys no zone covers borrow the nearest one (fixed-pitch material is folded in by octaves
     // and transposed by mapShift semitones)
     signed char mapKey[128], mapShift[128];

@@ -98,6 +98,11 @@ public:
     bool isFreakActive() const;
     float getModSourceLevel (int s) const noexcept { return (s >= 0 && s < kModSources) ? uiModSrc[(size_t) s].load (std::memory_order_relaxed) : 0.0f; }
     int getArpStep() const noexcept { return uiArpStep.load (std::memory_order_relaxed); }
+    float getPeakL() const noexcept { return uiPeakL.load (std::memory_order_relaxed); }
+    float getPeakR() const noexcept { return uiPeakR.load (std::memory_order_relaxed); }
+    float getPlayPos() const noexcept { return uiPlayPos.load (std::memory_order_relaxed); }
+    int getActiveVoiceCount() const noexcept { return uiActiveVoices.load (std::memory_order_relaxed); }
+    bool getWaveformPreview (std::array<float, Patch::kWaveBins>& out, float& loopStart01, float& loopEnd01) const;
 
     static juce::String modParamId (int src, int dst) { return "mod_" + juce::String (src) + "_" + juce::String (dst); }
 
@@ -132,7 +137,6 @@ private:
 
     // patch hand-off between threads
     std::shared_ptr<const Patch> active, pending, retired;
-    juce::SpinLock swapLock;
     std::atomic<bool> hasPending { false }, loading { false }, notifyLoaded { false }, applyDefaultsOnLoad { false };
     std::atomic<float> hostBpm { 120.0f };
     std::atomic<bool> hostKnown { false };
@@ -158,6 +162,9 @@ private:
     bool prevArpOn = false;
     std::array<std::atomic<float>, kModSources> uiModSrc {};
     std::atomic<int> uiArpStep { 0 };
+    std::atomic<float> uiPeakL { 0.0f }, uiPeakR { 0.0f }, uiPlayPos { -1.0f };
+    std::atomic<int> uiActiveVoices { 0 };
+    mutable juce::SpinLock swapLock;
 
     // fx
     juce::dsp::StateVariableTPTFilter<float> hp, lp;
