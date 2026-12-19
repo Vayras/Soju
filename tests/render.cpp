@@ -25,6 +25,9 @@ int main (int argc, char** argv)
         juce::AudioBuffer<float> b (2, 512); juce::MidiBuffer m; p.processBlock (b, m);
     }
     std::printf ("patch: %s\n", p.currentPatchName().toRawUTF8());
+    if (std::getenv ("SOJU_DRY"))
+        for (auto* id : { "space", "echo", "motion" })
+            if (auto* prm = p.params.getParameter (id)) prm->setValueNotifyingHost (0.0f);
     p.prepareToPlay (44100.0, 512);
     FakeHead head;
     const bool useHead = std::getenv ("SOJU_BPM") != nullptr;

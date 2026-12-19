@@ -50,6 +50,12 @@ struct Voice
     int playDir = 1;           // +1 forward, -1 reverse (Ping-Pong toggles at boundaries)
     int pingToggle = 0;        // alternates grain direction in granular Ping-Pong
     bool useStretch = false;   // true only while renderClassicVoice advances v.vt
+    bool stretching = false;   // latched once the stretcher has run for this note
+    bool unity = false;        // host tempo matches the recording: plain playback, no stretcher
+    bool ginit = false;        // unsliced stretch: opening grain pair is in place
+    bool gdie = false;         // slice mode: grains of the previous slice are fading out with xf
+    float dgLast = 1.0f;       // slice mode: current gain of the direct stream
+    float prevG = 1.0f;        // slice mode: gain the outgoing direct stream had at the handoff
     double lastGrainPos = 0.0; // newest active grain position for UI playhead telemetry
     VoiceSvf filter;           // optional per-voice 12 dB/oct SVF
     uint32_t rng = 0x9e3779b9u;
