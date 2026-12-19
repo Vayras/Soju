@@ -44,10 +44,15 @@ struct Patch
     bool hasLoops = false;          // some zone carries a tempo: follows the host when sync is on
     PatchDefaults defaults;
     std::vector<Zone> zones;
+    // every key plays: keys no zone covers borrow the nearest one (fixed-pitch material is folded in by octaves
+    // and transposed by mapShift semitones)
+    signed char mapKey[128], mapShift[128];
+    void buildKeymap();
 
     // All zones that should sound for this note/velocity (layers and stereo pairs). Returns count (max 8).
     int findZones (int note, int vel, const Zone** out) const noexcept
     {
+        note = mapKey[note & 127];
         int n = 0;
         for (auto& z : zones)
             if (note >= z.lo && note <= z.hi && vel >= z.vlo && vel <= z.vhi && n < 8)

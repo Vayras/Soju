@@ -180,6 +180,7 @@ void SojuProcessor::startVoice (int note, int vel, int sampleOffset)
         }
         v->zone = z;
         v->note = note;
+        v->xpose = active->mapShift[note & 127];
         v->pos = 0;
         v->gain = vg * z->gain * active->gain;
         v->panL = z->pan > 0 ? 1.0f - z->pan : 1.0f;
@@ -187,24 +188,17 @@ void SojuProcessor::startVoice (int note, int vel, int sampleOffset)
         v->held = true; v->sustained = false;
         v->age = ++ageCounter;
         v->stealFade = 1.0f; v->stealStep = 0.0f;
-        // tempo sync: with the host running, a loop joins in at the point of the bar the song is at
+        // a loop always starts from its top when the key goes down (and then runs at the host tempo)
         v->vt = 0; v->slice = -1; v->xf = 0; v->gate = 1; v->gon[0] = v->gon[1] = false; v->gcount = 0; v->gnext = 0;
-        if (z->bpm > 0 && z->beats > 0 && syncOn() && hostPlaying)
-        {
-            const double ppq = blockPpq + sampleOffset / sr * hostBpm.load() / 60.0;
-            const double into = std::fmod (std::max (0.0, ppq), (double) z->beats);
-            const double frames = z->data.getNumSamples();
-            const double end = (z->loopEnd > 0 ? z->loopEnd + 1 : frames);
-            // beats are whole beats of the groove; a one-shot may ring on past them, so place by the zone's own tempo
-            v->vt = juce::jlimit (0.0, end - 1, into * 60.0 / z->bpm * z->sampleRate);
-        }
-        // Far above its recorded note a sample races through its sustain loop, and a long loop then repeats several
+        v->tail = false; v->tfade = 0; v->glim[0] = v->glim[1] = 1e300;
+        // Far above (or below) its recorded note a sample races (or crawls) through its sustain loop, and a long loop then repeats several
         // times a second - it sounds like a stuttering loop, not a held note. There, keep the sample's own timing
         // (grains read at the note's pitch) so the loop cycles at its natural rate. Short waveform loops are left alone.
         {
             const bool looped = z->loopEnd > z->loopStart && z->loopStart >= 0;
             const double loopSec = looped ? (z->loopEnd - z->loopStart + 1) / z->sampleRate : 0.0;
             const double up = (double) (note - z->root) + z->tune;
+            juce::ignoreUnused (sampleOffset);
             v->keep = ! z->fixed && looped && loopSec >= 0.15 && up > 9.0 && ! (z->bpm > 0 && z->beats > 0);
             if (v->keep)
             {   // start at full level: one grain already at its peak, its partner rising, so the attack is not softened
@@ -262,7 +256,7 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
         const int ls = z.loopStart, le = z.loopEnd, ll = le - ls + 1;
         const float* c0 = z.data.getReadPointer (0);
         const float* c1 = z.data.getReadPointer (z.data.getNumChannels() > 1 ? 1 : 0);
-        v.inc = std::pow (2.0, ((z.fixed ? 0 : v.note - z.root) + z.tune + bend) / 12.0) * z.sampleRate / sr;
+        v.inc = std::pow (2.0, ((z.fixed ? 0 : v.note - z.root) + v.xpose + z.tune + bend) / 12.0) * z.sampleRate / sr;
         if (! v.held && ! v.sustained) { auto p = v.env.getParameters(); if (p.release != relS) { p.release = relS; v.env.setParameters (p); } }
         auto at = [&] (const float* d, int i) -> float
         {
@@ -320,6 +314,33 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
         const int xfN = juce::jmax (16, (int) (0.003 * sr));
         const int G = juce::jmax (256, (int) ((synced ? 0.06 : 0.08) * sr)), H = G / 2;
         const double fadeSrc = 0.004 * z.sampleRate;
+        const int HS = juce::jmax (128, (int) (0.025 * sr));     // slice tails: 50 ms grains
+        // WSOLA: start a new grain where the waveform lines up with the grain it takes over from, so the two add up
+        // without phase cancellation (no flutter at the grain rate)
+        auto align = [&] (double target, int other) -> double
+        {
+            if (! v.gon[other]) return target;
+            const double pOld = v.gpos[other];
+            const int D = juce::jmax (8, (int) (0.010 * z.sampleRate));
+            const int W = 64;
+            const double step = juce::jmax (1.0, v.inc);
+            float ref[W]; double rr = 0;
+            for (int j = 0; j < W; ++j) { ref[j] = at (c0, (int) (pOld + j * step)); rr += ref[j] * ref[j]; }
+            if (rr <= 1e-9) return target;
+            auto score = [&] (int d) -> double
+            {
+                const double p0 = target + d;
+                if (p0 < 0) return -2.0;
+                double xy = 0, yy = 0;
+                for (int j = 0; j < W; ++j) { const float y = at (c0, (int) (p0 + j * step)); xy += ref[j] * y; yy += y * y; }
+                return xy / std::sqrt (rr * yy + 1e-12);
+            };
+            double best = -2.0; int bestD = 0;
+            for (int d = -D; d <= D; d += 4) { const double c = score (d); if (c > best) { best = c; bestD = d; } }
+            const int cd = bestD;
+            for (int d = cd - 3; d <= cd + 3; ++d) { const double c = score (d); if (c > best) { best = c; bestD = d; } }
+            return juce::jmax (0.0, target + bestD);
+        };
         bool ended = false;
         for (int s = 0; s < num && ! ended; ++s)
         {
@@ -333,16 +354,34 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
                 if (k < 0) k = 0;
                 if (k != v.slice)
                 {
-                    const bool fresh = v.slice == -1;          // note just started (maybe mid-bar)
-                    if (v.slice >= 0 || v.slice == -3) { v.prevPos = v.pos; v.xf = 1.0f; }
+                    if ((v.slice >= 0 || v.slice == -3) && ! v.tail) { v.prevPos = v.pos; v.xf = 1.0f; }
                     v.slice = k;
-                    v.pos = fresh ? v.vt : (double) z.slices[(size_t) k];
-                    v.gate = 1.0f;
+                    v.pos = (double) z.slices[(size_t) k];
+                    v.gate = 1.0f; v.tail = false; v.tfade = 0;
                 }
+                const double sStart = (double) z.slices[(size_t) k];
                 const double nextStart = k + 1 < ns ? (double) z.slices[(size_t) k + 1] : end;
-                read (v.pos, l, r);
-                if (v.pos > nextStart - fadeSrc) v.gate = (float) juce::jmax (0.0, (nextStart - v.pos) / fadeSrc);
-                l *= v.gate; r *= v.gate;
+                const double Lk = nextStart - sStart;
+                // q: how much of the timeline passes per frame of sound. Below 1 (slower tempo, or pitched up) a hit
+                // runs out before the next one is due: play its attack as recorded, then stretch its tail to fit.
+                const double q = tempoInc / v.inc;
+                const bool hybrid = q < 0.97 && Lk > 0.03 * z.sampleRate;
+                const double Tw = juce::jmin (0.045 * z.sampleRate, 0.5 * Lk);
+                float dg = 1.0f;
+                if (hybrid && ! v.tail && v.pos - sStart >= Tw) { v.tail = true; v.tfade = 0; v.gcount = 0; }
+                if (hybrid && v.tail)
+                {
+                    dg = v.tfade < HS ? 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (float) v.tfade / (float) HS) : 0.0f;
+                    ++v.tfade;
+                }
+                if (dg > 0.0f)
+                {
+                    read (v.pos, l, r);
+                    if (! hybrid && v.pos > nextStart - fadeSrc) v.gate = (float) juce::jmax (0.0, (nextStart - v.pos) / fadeSrc);
+                    if (hybrid && v.pos > nextStart - fadeSrc) dg *= (float) juce::jmax (0.0, (nextStart - v.pos) / fadeSrc);
+                    l *= v.gate * dg; r *= v.gate * dg;
+                    v.pos += v.inc;
+                }
                 if (v.xf > 0.0f)
                 {
                     float pl, pr;
@@ -352,41 +391,36 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
                     v.prevPos += v.inc;
                     v.xf -= 1.0f / (float) xfN;
                 }
-                v.pos += v.inc;
+                if (hybrid && v.tail)
+                {
+                    if (v.gcount <= 0)
+                    {
+                        const double u = v.vt - sStart;
+                        double src = Tw + (u - Tw * q) * (Lk - Tw) / juce::jmax (1.0, Lk - Tw * q);
+                        src = juce::jlimit (Tw, Lk, src);
+                        const double startAt = v.tfade <= 1 ? v.pos : align (sStart + src, v.gnext ^ 1);
+                        v.gpos[v.gnext] = startAt; v.gage[v.gnext] = 0; v.gon[v.gnext] = true; v.glim[v.gnext] = nextStart;
+                        v.gnext ^= 1; v.gcount = HS;
+                    }
+                    --v.gcount;
+                }
+                for (int g = 0; g < 2; ++g)      // tail grains (also those still ringing from the hit before)
+                {
+                    if (! v.gon[g]) continue;
+                    const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) v.gage[g] / (float) (2 * HS));
+                    const float lim = (float) juce::jlimit (0.0, 1.0, (v.glim[g] - v.gpos[g]) / fadeSrc);
+                    float gl, gr;
+                    read (v.gpos[g], gl, gr);
+                    l += gl * w * lim; r += gr * w * lim;
+                    v.gpos[g] += v.inc;
+                    if (++v.gage[g] >= 2 * HS || lim <= 0.0f) v.gon[g] = false;
+                }
             }
             else
             {
                 if (v.gcount <= 0)
                 {
-                    // WSOLA: start the new grain where the waveform lines up with the grain it takes over from, so
-                    // the two add up without phase cancellation (no flutter at the grain rate)
-                    double start = v.vt;
-                    const int other = v.gnext ^ 1;
-                    if (v.gon[other])
-                    {
-                        const double pOld = v.gpos[other];
-                        const int D = juce::jmax (8, (int) (0.010 * z.sampleRate));
-                        const int W = 64;
-                        const double step = juce::jmax (1.0, v.inc);
-                        float ref[W]; double rr = 0;
-                        for (int j = 0; j < W; ++j) { ref[j] = at (c0, (int) (pOld + j * step)); rr += ref[j] * ref[j]; }
-                        if (rr > 1e-9)
-                        {
-                            auto score = [&] (int d) -> double
-                            {
-                                const double p0 = v.vt + d;
-                                if (p0 < 0) return -2.0;
-                                double xy = 0, yy = 0;
-                                for (int j = 0; j < W; ++j) { const float y = at (c0, (int) (p0 + j * step)); xy += ref[j] * y; yy += y * y; }
-                                return xy / std::sqrt (rr * yy + 1e-12);
-                            };
-                            double best = -2.0; int bestD = 0;
-                            for (int d = -D; d <= D; d += 4) { const double c = score (d); if (c > best) { best = c; bestD = d; } }
-                            const int c0d = bestD;
-                            for (int d = c0d - 3; d <= c0d + 3; ++d) { const double c = score (d); if (c > best) { best = c; bestD = d; } }
-                            start = juce::jmax (0.0, v.vt + bestD);
-                        }
-                    }
+                    const double start = align (v.vt, v.gnext ^ 1);
                     v.gpos[v.gnext] = start; v.gage[v.gnext] = 0; v.gon[v.gnext] = true;
                     v.gnext ^= 1; v.gcount = H;
                 }

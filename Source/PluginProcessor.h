@@ -26,6 +26,9 @@ struct Voice
     double gpos[2] { 0, 0 };   // granular mode: two overlapping grains
     int gage[2] { 0, 0 }, gnext = 0, gcount = 0;
     bool gon[2] { false, false };
+    int xpose = 0;             // semitones, for keys that borrow a fixed-pitch zone
+    bool tail = false; int tfade = 0;   // slice mode at slower tempos: the hit's tail is stretched to fill the gap
+    double glim[2] { 1e300, 1e300 };
     bool keep = false;         // pitched far above its sample: keep the sample's own timing, shift only the pitch
     bool active() const { return zone != nullptr; }
 };
@@ -60,6 +63,8 @@ public:
     const std::vector<juce::File>& packFolders() const { return packs; }
     const Pack* currentPack() const { return pack.get(); }
     int currentPatchIndex() const { return patchIndex; }
+    const Patch* activePatchForTests() const { return active.get(); }
+    int patchCount() const { return pack ? (int) pack->patches.size() : 0; }
     juce::String currentPatchName() const;
     void selectPack (int packIdx, int patch = 0, bool applyDefaults = true);
     void selectPatch (int index, bool applyDefaults = true);

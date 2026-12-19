@@ -1,5 +1,9 @@
 #include "Pack.h"
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <algorithm>
+#include <vector>
 
 namespace soju
 {
@@ -72,18 +76,173 @@ static void bakeCrossfade (juce::AudioBuffer<float>& b, int ls, int le, int xf)
 {
     xf = juce::jmin (xf, ls, (le - ls) / 2);
     if (xf < 8) return;
+    // alike material (a steady tone) adds in amplitude: fade linearly; unlike material adds in power
+    double xy = 0, xx = 0, yy = 0;
+    {
+        auto* d = b.getReadPointer (0);
+        for (int i = 0; i < xf; ++i) { const double x = d[le - xf + 1 + i], y = d[ls - xf + i]; xy += x * y; xx += x * x; yy += y * y; }
+    }
+    const bool linear = xy / std::sqrt (xx * yy + 1e-12) > 0.5;
     for (int ch = 0; ch < b.getNumChannels(); ++ch)
     {
         auto* d = b.getWritePointer (ch);
         for (int i = 0; i < xf; ++i)
         {
             const float t = (float) (i + 1) / (float) (xf + 1);
-            const float fo = std::cos (t * juce::MathConstants<float>::halfPi);
-            const float fi = std::sin (t * juce::MathConstants<float>::halfPi);
+            const float fo = linear ? 1.0f - t : std::cos (t * juce::MathConstants<float>::halfPi);
+            const float fi = linear ? t : std::sin (t * juce::MathConstants<float>::halfPi);
             const int dst = le - xf + 1 + i;       // tail of loop
             const int src = ls - xf + i;           // material leading into loop start (le -> ls is then continuous)
             d[dst] = d[dst] * fo + d[src] * fi;
         }
+    }
+}
+
+static std::vector<float> frameRms (const juce::AudioBuffer<float>& b, int n, int hop)
+{
+    const int nch = b.getNumChannels(), nf = n / hop;
+    std::vector<float> rms ((size_t) juce::jmax (0, nf));
+    for (int f = 0; f < nf; ++f)
+    {
+        double acc = 0;
+        for (int ch = 0; ch < nch; ++ch)
+        {
+            auto* d = b.getReadPointer (ch, f * hop);
+            for (int i = 0; i < hop; ++i) acc += d[i] * d[i];
+        }
+        rms[(size_t) f] = (float) std::sqrt (acc / (hop * nch));
+    }
+    return rms;
+}
+
+// Move a loop start to the nearby point where the waveform leading into it best matches the one leading into the end.
+static int alignLoopStart (const juce::AudioBuffer<float>& b, int a, int e, double sr, int minA, int maxA)
+{
+    const int nch = b.getNumChannels();
+    const int W = juce::jmax (256, (int) (sr * 0.012)), D = (int) (sr * 0.02);
+    auto mono = [&] (int i) { float v = 0; for (int ch = 0; ch < nch; ++ch) v += b.getSample (ch, i); return v; };
+    if (e - W < 0) return a;
+    double bb = 0; for (int j = 0; j < W; ++j) { const float y = mono (e - W + j); bb += (double) y * y; }
+    double best = -2.0; int bestA = a;
+    for (int c = juce::jmax (W + 1, minA, a - D); c <= juce::jmin (maxA, a + D); c += 2)
+    {
+        double xy = 0, xx = 0;
+        for (int j = 0; j < W; j += 2) { const float x = mono (c - W + j), y = mono (e - W + j); xy += (double) x * y; xx += (double) x * x; }
+        const double r = xy / std::sqrt (xx * bb + 1e-12);
+        if (r > best) { best = r; bestA = c; }
+    }
+    return bestA;
+}
+
+// Sustained sounds recorded without a loop (a flute, a voice, a bowed note) stop when the sample runs out, even with
+// the key still held. Find a stretch of the sample where the level holds steady, line the loop start up with the
+// waveform at the loop end, and bake a long crossfade, so the note holds for as long as the key does. Sounds that die
+// away by themselves (plucks, hits, pianos) are left alone. Returns true when a loop was made.
+static bool autoLoop (Zone& z)
+{
+    const int n = z.data.getNumSamples(), nch = z.data.getNumChannels();
+    const double sr = z.sampleRate;
+    if (n < (int) (sr * 0.6)) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 1 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }
+    const int hop = juce::jmax (64, (int) (sr * 0.01));
+    const auto rms = frameRms (z.data, n, hop);
+    const int nf = (int) rms.size();
+    if (nf < 40) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 2 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }
+    int p = 0;
+    for (int f = 1; f < nf; ++f) if (rms[(size_t) f] > rms[(size_t) p]) p = f;
+    const float pk = rms[(size_t) p];
+    if (pk < 1e-5f) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 3 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }
+    auto median = [&] (int f0, int f1)
+    {
+        std::vector<float> v (rms.begin() + f0, rms.begin() + juce::jmax (f0 + 1, f1));
+        std::nth_element (v.begin(), v.begin() + (long) v.size() / 2, v.end());
+        return v[v.size() / 2];
+    };
+    const int b0 = juce::jmin (nf - 2, p + 5), b1 = juce::jmax (b0 + 1, (int) (nf * 0.9));
+    if (b1 - b0 < 20) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 4 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }
+    const float m = median (b0, b1);
+    if (m < pk * 0.12f) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 5 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }                                  // mostly a decay: a hit or a pluck
+    int tEnd = nf - 1;                                                 // where the release tail starts
+    while (tEnd > p && rms[(size_t) tEnd] < m * 0.5f) --tEnd;
+    const int fb = tEnd - 3;
+    if (fb - b0 < (int) (0.4 * sr / hop)) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 6 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }
+    const float early = median (b0, b0 + juce::jmax (1, (fb - b0) / 3));
+    const float lvl = median (juce::jmax (b0, fb - 10), fb + 1);
+    if (lvl < early * 0.5f) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 7 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }                              // dying away through the body: let it ring out
+    int fa = fb;                                                       // the steady stretch that ends at fb
+    const int maxF = (int) (4.0 * sr / hop);
+    auto sm = [&] (int f) { float a = 0; int c = 0; for (int i = juce::jmax (0, f - 2); i <= juce::jmin (nf - 1, f + 2); ++i) { a += rms[(size_t) i]; ++c; } return a / (float) c; };
+    while (fa - 1 > b0 && fb - fa < maxF && sm (fa - 1) > lvl * 0.55f && sm (fa - 1) < lvl * 1.8f) --fa;
+    if (fb - fa < (int) (0.2 * sr / hop)) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 8 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }
+    const int e = fb * hop;
+    const int a = alignLoopStart (z.data, fa * hop, e, sr, 0, e - (int) (0.18 * sr));
+    if (e - a < (int) (0.18 * sr)) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 9 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }
+    z.loopStart = a; z.loopEnd = e;
+    bakeCrossfade (z.data, a, e, juce::jmin ((int) (0.25 * sr), (e - a) / 2, a));
+    z.data.setSize (nch, e + 1, true);
+    return true;
+}
+
+// Loops that came with the sample: the short crossfades of the original discs leave long loops with an audible seam,
+// and a short loop at the end of a long sustained sound repeats too obviously. Stretch such a loop back over the steady
+// part of the sound (up to four seconds) and bake a long crossfade. Short waveform loops and rhythmic loops are kept.
+static void improveLoop (Zone& z, int xfHint)
+{
+    const double sr = z.sampleRate;
+    int ls = z.loopStart; const int le = z.loopEnd;
+    const int ll = le - ls + 1;
+    if (ll < (int) (0.15 * sr) || ls < (int) (0.2 * sr) || z.bpm > 0)
+    {
+        bakeCrossfade (z.data, ls, le, xfHint);
+        return;
+    }
+    const int hop = juce::jmax (64, (int) (sr * 0.01));
+    const auto rms = frameRms (z.data, le + 1, hop);
+    const int nf = (int) rms.size();
+    int f = ls / hop;
+    if (nf > 20 && f < nf)
+    {
+        int p = 0;
+        for (int i = 1; i < nf; ++i) if (rms[(size_t) i] > rms[(size_t) p]) p = i;
+        double acc = 0; for (int i = f; i < nf; ++i) acc += rms[(size_t) i];
+        const float m = (float) (acc / juce::jmax (1, nf - f));
+        const int minF = p + (int) (0.2 * sr / hop), maxF = (int) (4.0 * sr / hop);
+        const int f0 = f;
+        while (f - 1 >= minF && nf - (f - 1) <= maxF && rms[(size_t) f - 1] > m * 0.7f && rms[(size_t) f - 1] < m * 1.45f) --f;
+        if (f0 - f >= (int) (0.1 * sr / hop))
+            ls = alignLoopStart (z.data, f * hop, le + 1, sr, 0, ls);
+    }
+    z.loopStart = ls;
+    bakeCrossfade (z.data, ls, le, juce::jmax (xfHint, juce::jmin ((int) (0.25 * sr), (le - ls + 1) / 3)));
+}
+
+void Patch::buildKeymap()
+{
+    bool cov[128] = {}, fx[128] = {};
+    for (auto& z : zones)
+        for (int k = juce::jmax (0, z.lo); k <= juce::jmin (127, z.hi); ++k) { cov[k] = true; fx[k] = fx[k] || z.fixed; }
+    int mn = -1, mx = -1;
+    for (int k = 0; k < 128; ++k) { mapKey[k] = (signed char) k; mapShift[k] = 0; if (cov[k]) { if (mn < 0) mn = k; mx = k; } }
+    if (mn < 0) return;
+    auto nearest = [&] (int k)
+    {
+        for (int d = 0; d < 128; ++d)
+        {
+            if (k - d >= mn && cov[k - d]) return k - d;
+            if (k + d <= mx && cov[k + d]) return k + d;
+        }
+        return mn;
+    };
+    for (int n = 0; n < 128; ++n)
+    {
+        if (cov[n]) continue;
+        const int near = nearest (juce::jlimit (mn, mx, n));
+        if (! fx[near]) { mapKey[n] = (signed char) near; continue; }   // pitched: the voice follows the real key
+        int f = n, sh = 0;
+        while (f < mn) { f += 12; sh -= 12; }
+        while (f > mx && f - 12 >= mn) { f -= 12; sh += 12; }
+        if (f > mx) { if (n > mx) { f -= 12; sh += 12; } f = juce::jlimit (mn, mx, f); }
+        mapKey[n] = (signed char) nearest (f);
+        mapShift[n] = (signed char) juce::jlimit (-48, 48, sh);
     }
 }
 
@@ -148,7 +307,7 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
                 for (auto& v : *sl)
                 {
                     const int f = (int) v - start;
-                    if (f >= 0 && f < len && (z.slices.empty() || f > z.slices.back())) z.slices.push_back (f);
+                    if (f >= 0 && f < len && (z.slices.empty() || f > z.slices.back() + (int) (0.07 * r->sampleRate))) z.slices.push_back (f);   // hits closer than 70 ms are one hit
                 }
             if (sliced || start > 0)
             {
@@ -166,12 +325,15 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
             {
                 z.loopStart = ls - start;
                 z.loopEnd = le - start;
-                bakeCrossfade (z.data, z.loopStart, z.loopEnd, (int) zj.getProperty ("xfade", 0));
+                improveLoop (z, (int) zj.getProperty ("xfade", 0));
             }
+            if (z.loopStart < 0 && ! z.fixed && ! patch->oneshot && ! sliced && z.bpm <= 0)
+                autoLoop (z);
             if (z.bpm > 0 && z.beats > 0) patch->hasLoops = true;
             patch->zones.push_back (std::move (z));
         }
     }
+    patch->buildKeymap();
     return patch;
 }
 } // namespace soju
