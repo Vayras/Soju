@@ -1,5 +1,5 @@
 // Headless 2x UI snapshot renderer: soju_ui_snap
-// Saves compact + all 4 expanded drawer tabs to /tmp/soju_ui_*.png for visual verification.
+// Saves all 3 matte-black Arturia tabs + second pack accent to /tmp/soju_arturia_*.png.
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
 #include <juce_events/juce_events.h>
@@ -30,16 +30,17 @@ int main()
     soju::SojuProcessor proc;
     proc.prepareToPlay (44100.0, 256);
 
-    // Load Bass Legends -> MM Ragga if available
     const auto& packs = proc.packFolders();
+    int drIdx = -1, blIdx = -1;
     for (int i = 0; i < (int) packs.size(); ++i)
     {
-        if (packs[(size_t) i].getFileName().containsIgnoreCase ("Bass Legends"))
-        {
-            proc.selectPack (i, 0, true);
-            break;
-        }
+        const auto nm = packs[(size_t) i].getFileName();
+        if (nm.containsIgnoreCase ("Distorted Reality")) drIdx = i;
+        if (nm.containsIgnoreCase ("Bass Legends")) blIdx = i;
     }
+    if (drIdx >= 0) proc.selectPack (drIdx, 0, true);
+    else if (blIdx >= 0) proc.selectPack (blIdx, 0, true);
+
     juce::AudioBuffer<float> blk (2, 256);
     for (int i = 0; i < 40; ++i)
     {
@@ -48,7 +49,6 @@ int main()
         proc.processBlock (blk, m);
     }
 
-    // Play a chord so live meters, voice counter, and playhead show real state
     for (int i = 0; i < 6; ++i)
     {
         juce::MidiBuffer m;
@@ -61,7 +61,6 @@ int main()
         proc.processBlock (blk, m);
     }
 
-    // Configure showcase MicroFreak values so widgets read vividly
     setP (proc, "tone", 68.0f);
     setP (proc, "attack", 12.0f);
     setP (proc, "release", 38.0f);
@@ -76,7 +75,7 @@ int main()
     setP (proc, "mf_ftype", 0.0f);
     setP (proc, "mf_res", 48.0f);
     setP (proc, "mf_fenv", 42.0f);
-    setP (proc, "mf_cmode", 2.0f); // Loop
+    setP (proc, "mf_cmode", 2.0f);
     setP (proc, "mf_crise", 24.0f);
     setP (proc, "mf_cfall", 56.0f);
     setP (proc, "mf_cshape", 32.0f);
@@ -94,7 +93,6 @@ int main()
     setP (proc, "mf_aspice", 55.0f);
     setP (proc, "mf_adice", 427.0f);
 
-    // Run a few more blocks so modulators show live activity
     for (int i = 0; i < 8; ++i)
     {
         juce::MidiBuffer m;
@@ -103,20 +101,28 @@ int main()
 
     soju::SojuEditor ed (proc);
 
-    ed.setDrawerStateForTests (false, 0);
-    saveSnap (ed, "/tmp/soju_ui_compact.png");
+    ed.setTabForTests (0);
+    saveSnap (ed, "/tmp/soju_arturia_matrix.png");
 
-    ed.setDrawerStateForTests (true, 0);
-    saveSnap (ed, "/tmp/soju_ui_engine.png");
+    ed.setTabForTests (1);
+    saveSnap (ed, "/tmp/soju_arturia_mod.png");
 
-    ed.setDrawerStateForTests (true, 1);
-    saveSnap (ed, "/tmp/soju_ui_filter.png");
+    ed.setTabForTests (2);
+    saveSnap (ed, "/tmp/soju_arturia_arp.png");
 
-    ed.setDrawerStateForTests (true, 2);
-    saveSnap (ed, "/tmp/soju_ui_matrix.png");
-
-    ed.setDrawerStateForTests (true, 3);
-    saveSnap (ed, "/tmp/soju_ui_arp.png");
+    // Also render Bass Legends amber accent on default Matrix tab
+    if (blIdx >= 0 && blIdx != drIdx)
+    {
+        proc.selectPack (blIdx, 0, false);
+        for (int i = 0; i < 30; ++i)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            juce::MidiBuffer m;
+            proc.processBlock (blk, m);
+        }
+        ed.setTabForTests (0);
+        saveSnap (ed, "/tmp/soju_arturia_amber.png");
+    }
 
     return 0;
 }

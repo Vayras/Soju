@@ -11,7 +11,7 @@ public:
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float a0, float a1, juce::Slider&) override;
 };
 
-// Interactive 5x7 MicroFreak Mod Matrix grid component
+// Interactive 5x7 Arturia/MicroFreak Mod Matrix grid component
 class ModMatrixGrid : public juce::Component
 {
 public:
@@ -42,7 +42,7 @@ private:
     float dragStartVal = 0.0f;
 };
 
-// Everything is laid out at fixed 812 x 270 (compact) or 812 x 560 (expanded) and scaled uniformly.
+// Matte-black minimal Arturia-style workspace (always open at 880 x 520).
 class Panel : public juce::Component, private juce::Timer
 {
 public:
@@ -56,65 +56,64 @@ public:
     void mouseExit (const juce::MouseEvent&) override;
     void refresh();
 
-    bool isExpanded() const noexcept { return expanded; }
-    int currentHeight() const noexcept { return expanded ? H_EXP : H; }
-    void setDrawerStateForTests (bool exp, int tab);
+    void setTabForTests (int tab);
 
-    std::function<void (bool)> onToggleExpand;
-
-    static constexpr int W = 812, H = 270, H_EXP = 560;
+    static constexpr int W = 880, H = 520;
 
 private:
     void timerCallback() override;
     void showPatchMenu();
     void showPackMenu();
-    void updateDrawerVisibility();
+    void updateTabVisibility();
     void setParamChoice (const char* id, int idx);
     int getParamChoice (const char* id) const;
     void setParamInt (const char* id, int val);
     int getParamInt (const char* id) const;
     void toggleBoolParam (const char* id);
     bool getBoolParam (const char* id) const;
-    void setupDrawerKnob (juce::Slider& s, const char* paramId, double defaultVal);
-    juce::String valueText (int knob) const;
+    void setupKnob (juce::Slider& s, const char* paramId, double defaultVal, bool alwaysVisible);
+    juce::String toneText() const;
+    juce::String timeText (float sec) const;
+    void paintHeader (juce::Graphics& g);
     void paintMeter (juce::Graphics& g);
-    void paintDrawer (juce::Graphics& g);
-    void paintEngineTab (juce::Graphics& g);
-    void paintWaveformOled (juce::Graphics& g, juce::Rectangle<float> r);
-    void paintFilterModTab (juce::Graphics& g);
-    void paintFilterCurveOled (juce::Graphics& g, juce::Rectangle<float> r);
-    void paintCycEnvOled (juce::Graphics& g, juce::Rectangle<float> r);
+    void paintUpperDeck (juce::Graphics& g);
+    void paintWaveformScope (juce::Graphics& g, juce::Rectangle<float> r);
+    void paintFilterScope (juce::Graphics& g, juce::Rectangle<float> r);
+    void paintLowerDeck (juce::Graphics& g);
     void paintMatrixTab (juce::Graphics& g);
+    void paintModTab (juce::Graphics& g);
+    void paintCycEnvScope (juce::Graphics& g, juce::Rectangle<float> r);
     void paintArpTab (juce::Graphics& g);
 
     SojuProcessor& proc;
     KnobLook look;
 
-    // Top panel 6 main knobs
-    std::array<juce::Slider, 6> knobs;
+    // Upper deck always-visible knobs (declared before attachments so attachments destroy first)
+    juce::Slider kP1, kP2, kP3;
+    juce::Slider kTone, kRes, kFEnv;
+    juce::Slider kAttack, kRelease, kMotion, kEcho, kSpace;
 
-    // Drawer knobs (declared before attachments so attachments destroy first)
-    juce::Slider kP1, kP2, kP3, kGlide;
-    juce::Slider kRes, kFEnv, kCRise, kCFall, kCShape, kCAmt, kLRate;
+    // Lower deck tab knobs
+    juce::Slider kCRise, kCFall, kCShape, kCAmt, kLRate;
+    juce::Slider kGlide, kVolume;
     juce::Slider kArpGate, kArpSpice;
     ModMatrixGrid matrixGrid;
 
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> attachments;
 
-    // Top deck hit regions
-    juce::Rectangle<int> packArea  { 94, 15, 178, 34 },
-                         nameArea  { 282, 8, 314, 48 },
-                         prevArea  { 604, 16, 30, 32 },
-                         nextArea  { 638, 16, 30, 32 },
-                         meterArea { 726, 12, 68, 40 },
-                         freakArea { 572, 244, 82, 22 },
-                         syncArea  { 662, 244, 130, 22 };
+    // Header hit regions
+    juce::Rectangle<int> packArea  { 90, 9, 174, 28 },
+                         prevArea  { 276, 9, 28, 28 },
+                         nameArea  { 308, 7, 254, 32 },
+                         nextArea  { 566, 9, 28, 28 },
+                         syncArea  { 652, 9, 130, 28 },
+                         meterArea { 792, 7, 74, 32 };
 
-    int hoverKnob = -1, dragKnob = -1;
-    bool hoverName = false, hoverPack = false, hoverSync = false, hoverFreak = false;
+    bool hoverName = false, hoverPack = false, hoverSync = false;
     float shownTempo = 0.0f;
     float shownPeakL = 0.0f, shownPeakR = 0.0f;
-    int shownVoices = 0;
+    float shownModLvl[kModSources] {};
+    int shownVoices = 0, shownArpStep = -1;
     bool shownSync = true, shownLoops = false;
     juce::String shownName;
 
@@ -124,8 +123,7 @@ private:
     bool hasWave = false;
     float animPhase = 0.0f;
 
-    bool expanded = false;
-    int activeTab = 0; // 0=Engine, 1=Filter&Mod, 2=Matrix, 3=Arp
+    int activeTab = 0; // 0=Mod Matrix (default open), 1=Cyc Env & LFO, 2=Arp & Spice
     uint32_t diceRng = 0x51a7beefu;
 };
 
@@ -135,12 +133,10 @@ public:
     explicit SojuEditor (SojuProcessor&);
     ~SojuEditor() override;
     void resized() override;
-    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff0a0b0f)); }
-    void setDrawerStateForTests (bool expanded, int tab);
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff08080a)); }
+    void setTabForTests (int tab);
 
 private:
-    void applyPanelSize (bool expanded);
-
     SojuProcessor& proc;
     Panel panel;
 };

@@ -76,6 +76,24 @@ inline uint32_t hashStep (uint32_t seed, uint32_t step, uint32_t salt) noexcept
     return h;
 }
 
+// Precomputed 1024-entry Hann window lookup table with linear interpolation (zero per-sample cos).
+inline float hannLut (float phase01) noexcept
+{
+    static const std::array<float, 1025> kTable = [] () noexcept
+    {
+        std::array<float, 1025> t {};
+        constexpr double twoPi = 6.28318530717958647692;
+        for (size_t i = 0; i < t.size(); ++i)
+            t[i] = (float) (0.5 - 0.5 * std::cos (twoPi * (double) i / 1024.0));
+        return t;
+    }();
+    const float p = std::clamp (phase01, 0.0f, 1.0f) * 1024.0f;
+    const size_t i0 = (size_t) p;
+    const size_t i1 = i0 < 1024 ? i0 + 1 : 1024;
+    const float frac = p - (float) i0;
+    return kTable[i0] + frac * (kTable[i1] - kTable[i0]);
+}
+
 // MicroFreak-style Cycling Envelope (Rise/Fall/Shape/Amount with Env/Run/Loop modes)
 class CyclingEnv
 {

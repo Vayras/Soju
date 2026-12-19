@@ -175,7 +175,9 @@ private:
     int delayWrite = 0;
     float fbState[2] { 0, 0 };
     float lastSpaceParam = -1.0f;
+    float lastChorusMix = -1.0f;
     int reverbTailSamples = 0;
+    int echoTailSamples = 0;
     juce::SmoothedValue<float> cutoff, echoWet, chorusMix, delaySampsL, delaySampsR, resSmooth, pressSmooth;
 
     // Cached raw parameter pointers (existing)

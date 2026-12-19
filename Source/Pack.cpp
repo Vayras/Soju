@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace soju
@@ -53,8 +55,7 @@ std::shared_ptr<Pack> Pack::open (const juce::File& folder)
     p->credit = json.getProperty ("credit", {}).toString();
     if (auto a = json.getProperty ("accent", {}).toString(); a.isNotEmpty())
         p->accent = juce::Colour::fromString ("ff" + a.trimCharactersAtStart ("#"));
-    if (auto bg = json.getProperty ("background", {}).toString(); bg.isNotEmpty())
-        p->background = juce::ImageFileFormat::loadFrom (folder.getChildFile (bg));
+    // Skip decoding bg.png: the matte-black minimal Arturia UI does not render pack backgrounds.
     if (auto* arr = json.getProperty ("patches", {}).getArray())
         for (int i = 0; i < arr->size(); ++i)
             p->patches.push_back ({ (*arr)[i].getProperty ("name", "Patch").toString(),
@@ -125,11 +126,14 @@ static int alignLoopStart (const juce::AudioBuffer<float>& b, int a, int e, doub
 {
     const int nch = b.getNumChannels();
     const int W = juce::jmax (256, (int) (sr * 0.012)), D = (int) (sr * 0.02);
-    auto mono = [&] (int i) { float v = 0; for (int ch = 0; ch < nch; ++ch) v += b.getSample (ch, i); return v; };
-    if (e - W < 0) return a;
+    if (nch <= 0 || e - W < 0) return a;
+    const float* c0 = b.getReadPointer (0);
+    const float* c1 = nch > 1 ? b.getReadPointer (1) : nullptr;
+    auto mono = [c0, c1] (int i) noexcept { return c1 ? (c0[i] + c1[i]) : c0[i]; };
     double bb = 0; for (int j = 0; j < W; ++j) { const float y = mono (e - W + j); bb += (double) y * y; }
     double best = -2.0; int bestA = a;
-    for (int c = juce::jmax (W + 1, minA, a - D); c <= juce::jmin (maxA, a + D); c += 2)
+    const int hiC = juce::jmin (maxA, a + D);
+    for (int c = juce::jmax (W + 1, minA, a - D); c <= hiC; c += 2)
     {
         double xy = 0, xx = 0;
         for (int j = 0; j < W; j += 2) { const float x = mono (c - W + j), y = mono (e - W + j); xy += (double) x * y; xx += (double) x * x; }
@@ -278,16 +282,34 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
     }
     if (auto* zs = pj.getProperty ("zones", {}).getArray())
     {
+        struct DecodedFile { juce::AudioBuffer<float> buf; double sr = 44100.0; };
+        std::unordered_map<std::string, DecodedFile> fileCache;
         for (auto& zj : *zs)
         {
             auto file = folder.getChildFile (zj.getProperty ("file", "").toString());
-            std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (file));
-            if (r == nullptr)
-                continue;
-            Zone z;
-            auto total = (int) r->lengthInSamples;
+            const std::string key = file.getFullPathName().toStdString();
+            auto it = fileCache.find (key);
+            if (it == fileCache.end())
+            {
+                std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (file));
+                if (r == nullptr)
+                    continue;
+                DecodedFile df;
+                df.sr = r->sampleRate;
+                const int fullLen = (int) r->lengthInSamples;
+                if (fullLen <= 16)
+                    continue;
+                const int ch = (int) juce::jmin (2u, r->numChannels);
+                df.buf.setSize (ch, fullLen);
+                r->read (&df.buf, 0, fullLen, 0, true, ch > 1);
+                it = fileCache.emplace (key, std::move (df)).first;
+            }
+            const DecodedFile& df = it->second;
+            const int total = df.buf.getNumSamples();
             if (total <= 16)
                 continue;
+            const double fileSr = df.sr;
+            Zone z;
             const int start = juce::jlimit (0, total, (int) zj.getProperty ("start", 0));
             int ls = -1, le = -1;
             if (auto* loop = zj.getProperty ("loop", {}).getArray(); loop != nullptr && loop->size() == 2)
@@ -302,9 +324,11 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
             if (sliced) len = juce::jmin (len, end - start);
             if (len <= 16)
                 continue;
-            z.data.setSize ((int) juce::jmin (2u, r->numChannels), len);
-            r->read (&z.data, 0, len, start, true, z.data.getNumChannels() > 1);
-            z.sampleRate = r->sampleRate;
+            const int ch = df.buf.getNumChannels();
+            z.data.setSize (ch, len);
+            for (int c = 0; c < ch; ++c)
+                z.data.copyFrom (c, 0, df.buf, c, start, len);
+            z.sampleRate = fileSr;
             z.root = (int) zj.getProperty ("root", 60);
             z.lo = (int) zj.getProperty ("lo", 0);
             z.hi = (int) zj.getProperty ("hi", 127);
@@ -321,16 +345,16 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
                 for (auto& v : *sl)
                 {
                     const int f = (int) v - start;
-                    if (f >= 0 && f < len && (z.slices.empty() || f > z.slices.back() + (int) (0.07 * r->sampleRate))) z.slices.push_back (f);   // hits closer than 70 ms are one hit
+                    if (f >= 0 && f < len && (z.slices.empty() || f > z.slices.back() + (int) (0.07 * fileSr))) z.slices.push_back (f);   // hits closer than 70 ms are one hit
                 }
             if (sliced || start > 0)
             {
                 // short fades so slices cut from the middle of a recording never click
-                const int fi = start > 0 ? juce::jmin (len / 4, (int) (r->sampleRate * 0.0008)) : 0;
-                const int fo = sliced ? juce::jmin (len / 4, (int) (r->sampleRate * 0.004)) : 0;
-                for (int ch = 0; ch < z.data.getNumChannels(); ++ch)
+                const int fi = start > 0 ? juce::jmin (len / 4, (int) (fileSr * 0.0008)) : 0;
+                const int fo = sliced ? juce::jmin (len / 4, (int) (fileSr * 0.004)) : 0;
+                for (int c = 0; c < z.data.getNumChannels(); ++c)
                 {
-                    auto* d = z.data.getWritePointer (ch);
+                    auto* d = z.data.getWritePointer (c);
                     for (int i = 0; i < fi; ++i) d[i] *= (float) i / (float) fi;
                     for (int i = 0; i < fo; ++i) d[len - 1 - i] *= (float) i / (float) fo;
                 }

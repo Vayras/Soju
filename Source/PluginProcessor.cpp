@@ -294,7 +294,9 @@ void SojuProcessor::prepareToPlay (double sampleRate, int block)
     chorus.prepare (spec); chorus.setRate (0.32f); chorus.setDepth (0.28f); chorus.setCentreDelay (7.0f); chorus.setFeedback (0.0f);
     reverb.prepare (spec);
     lastSpaceParam = -1.0f;
+    lastChorusMix = -1.0f;
     reverbTailSamples = 0;
+    echoTailSamples = 0;
 
     delayBuf.setSize (2, (int) (sr * 2.5) + 1);
     delayBuf.clear();
@@ -810,7 +812,7 @@ void SojuProcessor::renderClassicVoice (Voice& v, float* L, float* R, int num, b
             {
                 if (! v.gon[g]) continue;
                 anyGrain = true;
-                const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) v.gage[g] / (float) (2 * HS));
+                const float w = hannLut ((float) v.gage[g] / (float) (2 * HS));
                 const float lim = (float) juce::jlimit (0.0, 1.0, (v.glim[g] - v.gpos[g]) / fadeSrc);
                 float gl, gr;
                 readZoneHermite (c0, c1, len, loop, ls, ll, le, v.gpos[g], gl, gr);
@@ -841,7 +843,7 @@ void SojuProcessor::renderClassicVoice (Voice& v, float* L, float* R, int num, b
             {
                 if (! v.gon[g]) continue;
                 anyGrain = true;
-                const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) v.gage[g] / (float) G);
+                const float w = hannLut ((float) v.gage[g] / (float) G);
                 float gl, gr;
                 double gp = v.gpos[g];
                 if (wrapTo >= 0) { while (gp >= end) gp -= end - wrapTo; }
@@ -1077,12 +1079,18 @@ void SojuProcessor::renderGranularVoice (Voice& v, EngineMode engine, float* L, 
             float w = 0.0f;
             if (engine == EngineMode::HitGrains)
             {
-                // Sharp percussive attack, exponential decay
-                w = ph < 0.04f ? ph / 0.04f : std::exp (-ph * (3.5f - p3 * 2.0f));
+                // Sharp percussive attack, fast rational exponential-like decay (zero per-sample exp)
+                if (ph < 0.04f)
+                    w = ph * 25.0f;
+                else
+                {
+                    const float u = ph * (3.5f - p3 * 2.0f);
+                    w = 1.0f / (1.0f + u + 0.5f * u * u);
+                }
             }
             else
             {
-                w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * ph);
+                w = hannLut (ph);
             }
             float gl, gr;
             double gp = v.gpos[g];
@@ -1328,13 +1336,18 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         }
     }
 
-    // Chorus (smoothed mix + bypass when silent)
+    // Chorus (smoothed mix + bypass when silent + only update when changed)
     const float targetChorus = juce::jlimit (0.0f, 0.85f, (*pMotion / 100.0f + dest[6] * 0.5f) * 0.7f);
     chorusMix.setTargetValue (targetChorus);
     if (targetChorus > 1e-4f || chorusMix.getCurrentValue() > 1e-4f)
     {
         chorusMix.skip (n - 1);
-        chorus.setMix (chorusMix.getNextValue());
+        const float cmix = chorusMix.getNextValue();
+        if (std::abs (cmix - lastChorusMix) > 1e-4f)
+        {
+            lastChorusMix = cmix;
+            chorus.setMix (cmix);
+        }
         chorus.process (ctx);
     }
     else
@@ -1342,7 +1355,7 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         chorusMix.skip (n);
     }
 
-    // Echo: dotted eighth synced to host tempo with smoothed fractional delay taps
+    // Echo: dotted eighth synced to host tempo, smoothed fractional taps, branch-wrapped ring buffer, bypassed when silent
     {
         const float targetEcho = juce::jlimit (0.0f, 0.65f, (*pEcho / 100.0f + dest[6] * 0.4f) * 0.45f);
         echoWet.setTargetValue (targetEcho);
@@ -1352,37 +1365,55 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         const float drTarget = (float) juce::jlimit (1, N - 2, (int) (dlTarget * 1.02f));
         delaySampsL.setTargetValue (dlTarget);
         delaySampsR.setTargetValue (drTarget);
-        const float fb = 0.38f;
-        const float a = std::exp (-2.0f * juce::MathConstants<float>::pi * 4200.0f / (float) sr);
-        auto* b0 = delayBuf.getWritePointer (0);
-        auto* b1 = delayBuf.getWritePointer (1);
-        auto* d0 = buffer.getWritePointer (0);
-        auto* d1 = buffer.getWritePointer (1);
 
-        auto readFrac = [N] (const float* buf, int writePos, float delayS) noexcept -> float
-        {
-            float rp = (float) writePos - delayS;
-            while (rp < 0.0f) rp += (float) N;
-            const int i0 = ((int) rp) % N;
-            const int i1 = (i0 + 1) % N;
-            const float f = rp - (float) ((int) rp);
-            return buf[i0] + f * (buf[i1] - buf[i0]);
-        };
+        if (targetEcho > 1e-4f || echoWet.getCurrentValue() > 1e-4f)
+            echoTailSamples = (int) (sr * 2.5);
 
-        for (int s = 0; s < n; ++s)
+        if (echoTailSamples > 0)
         {
-            const float dl = delaySampsL.getNextValue();
-            const float dr = delaySampsR.getNextValue();
-            const float yl = readFrac (b0, delayWrite, dl);
-            const float yr = readFrac (b1, delayWrite, dr);
-            fbState[0] = yl + a * (fbState[0] - yl);
-            fbState[1] = yr + a * (fbState[1] - yr);
-            b0[delayWrite] = d0[s] + fbState[0] * fb;
-            b1[delayWrite] = d1[s] + fbState[1] * fb;
-            const float w = echoWet.getNextValue();
-            d0[s] += yl * w;
-            d1[s] += yr * w;
-            delayWrite = (delayWrite + 1) % N;
+            if (targetEcho <= 1e-4f && echoWet.getCurrentValue() <= 1e-4f)
+                echoTailSamples = juce::jmax (0, echoTailSamples - n);
+            const float fb = 0.38f;
+            const float a = std::exp (-2.0f * juce::MathConstants<float>::pi * 4200.0f / (float) sr);
+            auto* b0 = delayBuf.getWritePointer (0);
+            auto* b1 = delayBuf.getWritePointer (1);
+            auto* d0 = buffer.getWritePointer (0);
+            auto* d1 = buffer.getWritePointer (1);
+
+            auto readFrac = [N] (const float* buf, int writePos, float delayS) noexcept -> float
+            {
+                float rp = (float) writePos - delayS;
+                if (rp < 0.0f) rp += (float) N;
+                int i0 = (int) rp;
+                if (i0 >= N) i0 -= N;
+                else if (i0 < 0) i0 = 0;
+                int i1 = i0 + 1;
+                if (i1 >= N) i1 = 0;
+                const float f = rp - (float) ((int) rp);
+                return buf[i0] + f * (buf[i1] - buf[i0]);
+            };
+
+            for (int s = 0; s < n; ++s)
+            {
+                const float dl = delaySampsL.getNextValue();
+                const float dr = delaySampsR.getNextValue();
+                const float yl = readFrac (b0, delayWrite, dl);
+                const float yr = readFrac (b1, delayWrite, dr);
+                fbState[0] = yl + a * (fbState[0] - yl);
+                fbState[1] = yr + a * (fbState[1] - yr);
+                b0[delayWrite] = d0[s] + fbState[0] * fb;
+                b1[delayWrite] = d1[s] + fbState[1] * fb;
+                const float w = echoWet.getNextValue();
+                d0[s] += yl * w;
+                d1[s] += yr * w;
+                if (++delayWrite >= N) delayWrite = 0;
+            }
+        }
+        else
+        {
+            echoWet.skip (n);
+            delaySampsL.skip (n);
+            delaySampsR.skip (n);
         }
     }
 

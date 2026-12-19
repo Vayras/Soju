@@ -1,6 +1,7 @@
 // Automated C++ verification tests for soju + MicroFreak capabilities
 #include "../Source/PluginProcessor.h"
 #include <juce_events/juce_events.h>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -345,6 +346,37 @@ int main()
         good.outputBuses.add (juce::AudioChannelSet::stereo());
         check (! p.isBusesLayoutSupported (bad), "Rejects enabled input bus");
         check (p.isBusesLayoutSupported (good), "Accepts stereo output-only bus");
+    }
+
+    // 10. Real-time DSP performance benchmark (16-voice ScanGrains + filter + mod + FX)
+    std::printf ("10. Real-time DSP performance benchmark\n");
+    {
+        soju::SojuProcessor p;
+        p.prepareToPlay (kSR, kBlk);
+        p.setActivePatchForTests (makeSinePatch (220.0, 44100));
+        setParam (p, "mf_engine", 2.0f); // Scan Grains
+        setParam (p, "mf_p2", 60.0f);
+        setParam (p, "mf_res", 45.0f);
+        setParam (p, "motion", 35.0f);
+        setParam (p, "echo", 30.0f);
+        setParam (p, "space", 40.0f);
+        setParam (p, "mod_2_4", 60.0f);
+        juce::AudioBuffer<float> blk (2, kBlk);
+        const int blocks = (int) (kSR / kBlk); // ~1.0 s of audio
+        auto t0 = std::chrono::steady_clock::now();
+        for (int b = 0; b < blocks; ++b)
+        {
+            juce::MidiBuffer m;
+            if (b == 0)
+                for (int i = 0; i < 16; ++i)
+                    m.addEvent (juce::MidiMessage::noteOn (1, 48 + i, (juce::uint8) 96), 0);
+            p.processBlock (blk, m);
+        }
+        auto t1 = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli> (t1 - t0).count();
+        char msg[128];
+        std::snprintf (msg, sizeof (msg), "16-voice ScanGrains + FX rendered 1s in %.1f ms (%.1fx realtime)", ms, 1000.0 / std::max (0.1, ms));
+        check (ms < 250.0, msg);
     }
 
     std::printf ("\nResult: %d passed, %d failed\n", gPasses, gFails);
