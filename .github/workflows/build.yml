@@ -23,10 +23,13 @@ jobs:
           key: juce-8.0.4-${{ runner.os }}
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DSOJU_TESTS=ON
 
       - name: Build
-        run: cmake --build build --config Release --target soju_AU soju_VST3 soju_Standalone -j 4
+        run: cmake --build build --config Release --target soju_AU soju_VST3 soju_Standalone soju_tests -j 4
+
+      - name: Run DSP tests
+        run: ./build/soju_tests_artefacts/Release/soju_tests
 
       - name: Sign (ad-hoc) and package
         run: |
@@ -42,9 +45,9 @@ jobs:
           lipo -info "$A/VST3/soju.vst3/Contents/MacOS/soju"
 
       - name: Validate AU
-        continue-on-error: true
         run: |
           mkdir -p ~/Library/Audio/Plug-Ins/Components
+          rm -rf ~/Library/Audio/Plug-Ins/Components/soju.component
           cp -R build/soju_artefacts/Release/AU/soju.component ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar || true
           auval -v aumu Soju Tshr

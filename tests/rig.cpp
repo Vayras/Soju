@@ -67,7 +67,19 @@ int main (int argc, char** argv)
     p.selectPack (pack, 0, true);
     const int count = p.patchCount();
     const int first = argc > 3 ? std::atoi (argv[2]) : 0, lastP = argc > 3 ? std::min (count - 1, std::atoi (argv[3])) : count - 1;
-    std::vector<double> factors { 1.0, 0.75, 1.3 };
+    std::vector<double> factors { 0.75, 1.3 };
+    if (const char* envBpm = std::getenv ("RIG_BPM"))
+    {
+        std::vector<double> parsed;
+        juce::StringArray tokens;
+        tokens.addTokens (envBpm, ",", "");
+        for (auto& tok : tokens)
+        {
+            const double val = tok.trim().getDoubleValue();
+            if (val > 0.0) parsed.push_back (val);
+        }
+        if (! parsed.empty()) factors = std::move (parsed);
+    }
     juce::AudioBuffer<float> blk (2, BLK);
     const soju::Patch* prev = nullptr;
     const double hold = 4.5;

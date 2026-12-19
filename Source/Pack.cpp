@@ -74,6 +74,11 @@ juce::StringArray Pack::categories() const
 // with plain wrap-around playback.
 static void bakeCrossfade (juce::AudioBuffer<float>& b, int ls, int le, int xf)
 {
+    const int n = b.getNumSamples();
+    if (n <= 1 || b.getNumChannels() <= 0) return;
+    ls = juce::jlimit (0, n - 1, ls);
+    le = juce::jlimit (0, n - 1, le);
+    if (le <= ls) return;
     xf = juce::jmin (xf, ls, (le - ls) / 2);
     if (xf < 8) return;
     // alike material (a steady tone) adds in amplitude: fade linearly; unlike material adds in power
@@ -173,12 +178,13 @@ static bool autoLoop (Zone& z)
     auto sm = [&] (int f) { float a = 0; int c = 0; for (int i = juce::jmax (0, f - 2); i <= juce::jmin (nf - 1, f + 2); ++i) { a += rms[(size_t) i]; ++c; } return a / (float) c; };
     while (fa - 1 > b0 && fb - fa < maxF && sm (fa - 1) > lvl * 0.55f && sm (fa - 1) < lvl * 1.8f) --fa;
     if (fb - fa < (int) (0.2 * sr / hop)) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 8 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }
-    const int e = fb * hop;
+    const int e = juce::jlimit (0, n - 1, fb * hop);
+    if (e <= (int) (0.18 * sr)) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 9 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }
     const int a = alignLoopStart (z.data, fa * hop, e, sr, 0, e - (int) (0.18 * sr));
-    if (e - a < (int) (0.18 * sr)) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 9 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }
+    if (e - a < (int) (0.18 * sr) || a < 0) { if (std::getenv ("SOJU_LOOPDBG")) std::fprintf (stderr, "autoloop reject 9 (root %d, %.2fs)\n", z.root, z.data.getNumSamples() / z.sampleRate); return false; }
     z.loopStart = a; z.loopEnd = e;
     bakeCrossfade (z.data, a, e, juce::jmin ((int) (0.25 * sr), (e - a) / 2, a));
-    z.data.setSize (nch, e + 1, true);
+    if (e + 1 < n) z.data.setSize (nch, e + 1, true);
     return true;
 }
 
@@ -187,8 +193,14 @@ static bool autoLoop (Zone& z)
 // part of the sound (up to four seconds) and bake a long crossfade. Short waveform loops and rhythmic loops are kept.
 static void improveLoop (Zone& z, int xfHint)
 {
+    const int n = z.data.getNumSamples();
+    if (n <= 1) return;
     const double sr = z.sampleRate;
-    int ls = z.loopStart; const int le = z.loopEnd;
+    int ls = juce::jlimit (0, n - 1, z.loopStart);
+    const int le = juce::jlimit (0, n - 1, z.loopEnd);
+    if (le <= ls) return;
+    z.loopStart = ls;
+    z.loopEnd = le;
     const int ll = le - ls + 1;
     if (ll < (int) (0.15 * sr) || ls < (int) (0.2 * sr) || z.bpm > 0)
     {
@@ -211,8 +223,8 @@ static void improveLoop (Zone& z, int xfHint)
         if (f0 - f >= (int) (0.1 * sr / hop))
             ls = alignLoopStart (z.data, f * hop, le + 1, sr, 0, ls);
     }
-    z.loopStart = ls;
-    bakeCrossfade (z.data, ls, le, juce::jmax (xfHint, juce::jmin ((int) (0.25 * sr), (le - ls + 1) / 3)));
+    z.loopStart = juce::jlimit (0, le - 1, ls);
+    bakeCrossfade (z.data, z.loopStart, le, juce::jmax (xfHint, juce::jmin ((int) (0.25 * sr), (le - z.loopStart + 1) / 3)));
 }
 
 void Patch::buildKeymap()
@@ -273,16 +285,18 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
             if (r == nullptr)
                 continue;
             Zone z;
-            const int start = (int) zj.getProperty ("start", 0);
+            auto total = (int) r->lengthInSamples;
+            if (total <= 16)
+                continue;
+            const int start = juce::jlimit (0, total, (int) zj.getProperty ("start", 0));
             int ls = -1, le = -1;
             if (auto* loop = zj.getProperty ("loop", {}).getArray(); loop != nullptr && loop->size() == 2)
             {
                 ls = (int) (*loop)[0];
                 le = (int) (*loop)[1];
             }
-            auto total = (int) r->lengthInSamples;
             int len = total - start;
-            if (le > 0) len = juce::jmin (len, le - start + 1);
+            if (le > 0 && le >= start) len = juce::jmin (len, le - start + 1);
             const int end = (int) zj.getProperty ("end", 0);   // exclusive; 0 = to the end of the file
             const bool sliced = end > start && le < 0;
             if (sliced) len = juce::jmin (len, end - start);
@@ -323,9 +337,14 @@ std::shared_ptr<const Patch> Pack::loadPatch (int index, juce::AudioFormatManage
             }
             if (ls >= start && le > ls)
             {
-                z.loopStart = ls - start;
-                z.loopEnd = le - start;
-                improveLoop (z, (int) zj.getProperty ("xfade", 0));
+                const int cls = juce::jlimit (0, len - 1, ls - start);
+                const int cle = juce::jlimit (0, len - 1, le - start);
+                if (cle > cls)
+                {
+                    z.loopStart = cls;
+                    z.loopEnd = cle;
+                    improveLoop (z, (int) zj.getProperty ("xfade", 0));
+                }
             }
             if (z.loopStart < 0 && ! z.fixed && ! patch->oneshot && ! sliced && z.bpm <= 0)
                 autoLoop (z);

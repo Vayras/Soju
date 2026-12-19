@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <cmath>
+#include <algorithm>
 
 namespace soju
 {
@@ -14,11 +15,73 @@ APVTS::ParameterLayout SojuProcessor::layout()
         return std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name,
                                                             juce::NormalisableRange<float> (0.0f, 100.0f, 0.01f), def);
     };
+    auto bipct = [] (const juce::String& id, const juce::String& name, float def)
+    {
+        return std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name,
+                                                            juce::NormalisableRange<float> (-100.0f, 100.0f, 0.1f), def);
+    };
+
+    // Original soju parameters (kept verbatim for preset/session compatibility)
     l.add (pct ("tone", "Tone", 100), pct ("attack", "Attack", 0), pct ("release", "Release", 30),
            pct ("motion", "Motion", 0), pct ("echo", "Echo", 0), pct ("space", "Space", 20));
     l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "volume", 1 }, "Volume",
                                                         juce::NormalisableRange<float> (-24.0f, 6.0f, 0.01f), 0.0f));
     l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "sync", 1 }, "Tempo Sync", true));
+
+    // MicroFreak engine
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mf_engine", 1 }, "Engine",
+                                                         juce::StringArray { "Classic", "Sample", "Scan Grains", "Cloud Grains", "Hit Grains" }, 0));
+    l.add (pct ("mf_p1", "Engine Param 1", 0),
+           pct ("mf_p2", "Engine Param 2", 50),
+           pct ("mf_p3", "Engine Param 3", 50));
+
+    // MicroFreak 12 dB/oct SVF filter
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mf_ftype", 1 }, "Filter Type",
+                                                         juce::StringArray { "LP", "BP", "HP" }, 0));
+    l.add (pct ("mf_res", "Resonance", 0));
+    l.add (bipct ("mf_fenv", "Filter Env Amt", 0));
+
+    // Voice mode & glide
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mf_vmode", 1 }, "Voice Mode",
+                                                         juce::StringArray { "Poly", "Para", "Mono", "Unison" }, 0));
+    l.add (pct ("mf_glide", "Glide", 0));
+    l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "mf_oct", 1 }, "Octave", -2, 2, 0));
+
+    // Cycling envelope
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mf_cmode", 1 }, "Cycling Mode",
+                                                         juce::StringArray { "Env", "Run", "Loop" }, 0));
+    l.add (pct ("mf_crise", "Cycling Rise", 15),
+           pct ("mf_cfall", "Cycling Fall", 45),
+           pct ("mf_cshape", "Cycling Shape", 50),
+           pct ("mf_camt", "Cycling Amount", 100));
+
+    // LFO
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mf_lshape", 1 }, "LFO Shape",
+                                                         juce::StringArray { "Sine", "Tri", "Saw", "Square", "S&H", "Random" }, 0));
+    l.add (pct ("mf_lrate", "LFO Rate", 35));
+    l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "mf_lsync", 1 }, "LFO Sync", true));
+
+    // Arpeggiator + Spice & Dice
+    l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "mf_arp", 1 }, "Arp On", false));
+    l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "mf_ahold", 1 }, "Arp Hold", false));
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mf_amode", 1 }, "Arp Mode",
+                                                         juce::StringArray { "Up", "Order", "Random", "Pattern" }, 0));
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "mf_arate", 1 }, "Arp Rate",
+                                                         juce::StringArray { "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" }, 3));
+    l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "mf_aoct", 1 }, "Arp Octaves", 1, 4, 1));
+    l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "mf_agate", 1 }, "Arp Gate",
+                                                        juce::NormalisableRange<float> (10.0f, 100.0f, 0.1f), 60.0f));
+    l.add (pct ("mf_aspice", "Arp Spice", 0));
+    l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "mf_adice", 1 }, "Arp Dice", 0, 9999, 1));
+
+    // 5x7 Mod Matrix
+    for (int s = 0; s < kModSources; ++s)
+        for (int d = 0; d < kModDests; ++d)
+        {
+            const juce::String id = modParamId (s, d);
+            const juce::String nm = juce::String ("Mod ") + kModSourceNames[s] + " -> " + kModDestNames[d];
+            l.add (bipct (id, nm, 0.0f));
+        }
     return l;
 }
 
@@ -27,14 +90,46 @@ SojuProcessor::SojuProcessor()
       params (*this, nullptr, "soju", layout())
 {
     formats.registerBasicFormats();
-    pTone = params.getRawParameterValue ("tone");
-    pAttack = params.getRawParameterValue ("attack");
+    pTone    = params.getRawParameterValue ("tone");
+    pAttack  = params.getRawParameterValue ("attack");
     pRelease = params.getRawParameterValue ("release");
-    pMotion = params.getRawParameterValue ("motion");
-    pEcho = params.getRawParameterValue ("echo");
-    pSpace = params.getRawParameterValue ("space");
-    pVolume = params.getRawParameterValue ("volume");
-    pSync = params.getRawParameterValue ("sync");
+    pMotion  = params.getRawParameterValue ("motion");
+    pEcho    = params.getRawParameterValue ("echo");
+    pSpace   = params.getRawParameterValue ("space");
+    pVolume  = params.getRawParameterValue ("volume");
+    pSync    = params.getRawParameterValue ("sync");
+
+    pEngine   = params.getRawParameterValue ("mf_engine");
+    pP1       = params.getRawParameterValue ("mf_p1");
+    pP2       = params.getRawParameterValue ("mf_p2");
+    pP3       = params.getRawParameterValue ("mf_p3");
+    pFType    = params.getRawParameterValue ("mf_ftype");
+    pRes      = params.getRawParameterValue ("mf_res");
+    pFEnv     = params.getRawParameterValue ("mf_fenv");
+    pVMode    = params.getRawParameterValue ("mf_vmode");
+    pGlide    = params.getRawParameterValue ("mf_glide");
+    pOct      = params.getRawParameterValue ("mf_oct");
+    pCMode    = params.getRawParameterValue ("mf_cmode");
+    pCRise    = params.getRawParameterValue ("mf_crise");
+    pCFall    = params.getRawParameterValue ("mf_cfall");
+    pCShape   = params.getRawParameterValue ("mf_cshape");
+    pCAmt     = params.getRawParameterValue ("mf_camt");
+    pLShape   = params.getRawParameterValue ("mf_lshape");
+    pLRate    = params.getRawParameterValue ("mf_lrate");
+    pLSync    = params.getRawParameterValue ("mf_lsync");
+    pArpOn    = params.getRawParameterValue ("mf_arp");
+    pArpHold  = params.getRawParameterValue ("mf_ahold");
+    pArpMode  = params.getRawParameterValue ("mf_amode");
+    pArpRate  = params.getRawParameterValue ("mf_arate");
+    pArpOct   = params.getRawParameterValue ("mf_aoct");
+    pArpGate  = params.getRawParameterValue ("mf_agate");
+    pArpSpice = params.getRawParameterValue ("mf_aspice");
+    pArpDice  = params.getRawParameterValue ("mf_adice");
+
+    for (int s = 0; s < kModSources; ++s)
+        for (int d = 0; d < kModDests; ++d)
+            pMod[(size_t) s][(size_t) d] = params.getRawParameterValue (modParamId (s, d));
+
     rescanPacks();
     if (! packs.empty())
         selectPack (0, 0, true);
@@ -43,13 +138,28 @@ SojuProcessor::SojuProcessor()
 
 SojuProcessor::~SojuProcessor()
 {
+    aliveFlag->store (false, std::memory_order_release);
     stopTimer();
     loader.removeAllJobs (true, 4000);
 }
 
 bool SojuProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
-    return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+    return l.getMainInputChannelSet().isDisabled()
+        && l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+}
+
+bool SojuProcessor::isFreakActive() const
+{
+    if (pEngine->load() > 0.5f || pFType->load() > 0.5f || pRes->load() > 0.5f
+        || std::abs (pFEnv->load()) > 0.5f || pVMode->load() > 0.5f || pGlide->load() > 0.5f
+        || std::abs (pOct->load()) > 0.5f || pArpOn->load() > 0.5f)
+        return true;
+    for (int s = 0; s < kModSources; ++s)
+        for (int d = 0; d < kModDests; ++d)
+            if (std::abs (pMod[(size_t) s][(size_t) d]->load()) > 0.5f)
+                return true;
+    return false;
 }
 
 void SojuProcessor::rescanPacks()
@@ -64,6 +174,21 @@ juce::String SojuProcessor::currentPatchName() const
     if (pack && patchIndex >= 0 && patchIndex < (int) pack->patches.size())
         return pack->patches[(size_t) patchIndex].name;
     return {};
+}
+
+void SojuProcessor::setActivePatchForTests (std::shared_ptr<const Patch> p)
+{
+    std::shared_ptr<const Patch> oldPending, oldRetired;
+    {
+        const juce::SpinLock::ScopedLockType sl (swapLock);
+        oldPending = std::move (pending);
+        oldRetired = std::move (retired);
+        active = std::move (p);
+        hasPending.store (false, std::memory_order_release);
+        loopsInPatch = active && active->hasLoops;
+        for (auto& v : voices) v.zone = nullptr;
+    }
+    // oldPending and oldRetired destroyed outside swapLock
 }
 
 void SojuProcessor::selectPack (int idx, int patch, bool applyDefaults)
@@ -90,11 +215,14 @@ void SojuProcessor::selectPatch (int index, bool applyDefaults)
     loader.addJob ([this, packRef, i]
     {
         auto p = packRef->loadPatch (i, formats);
+        std::shared_ptr<const Patch> oldPending;
         {
             const juce::SpinLock::ScopedLockType sl (swapLock);
+            oldPending = std::move (pending);
             pending = std::move (p);
+            hasPending.store (true, std::memory_order_release);
         }
-        hasPending = true;
+        // oldPending freed outside swapLock
     });
     if (onPatchChanged) onPatchChanged();
 }
@@ -107,11 +235,14 @@ void SojuProcessor::stepPatch (int delta)
 
 void SojuProcessor::timerCallback()
 {
-    // free retired patch data off the audio thread
+    // free retired patch data off the audio thread and outside swapLock
+    std::shared_ptr<const Patch> toFree;
     {
         const juce::SpinLock::ScopedLockType sl (swapLock);
-        retired.reset();
+        toFree = std::move (retired);
     }
+    toFree.reset();
+
     if (notifyLoaded.exchange (false))
     {
         loading = false;
@@ -139,82 +270,298 @@ void SojuProcessor::timerCallback()
 
 void SojuProcessor::prepareToPlay (double sampleRate, int block)
 {
-    sr = sampleRate;
-    juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) block, 2 };
+    sr = sampleRate > 1.0 ? sampleRate : 44100.0;
+    const juce::uint32 blk = (juce::uint32) juce::jmax (1, block);
+    juce::dsp::ProcessSpec spec { sr, blk, 2 };
     hp.prepare (spec); hp.setType (juce::dsp::StateVariableTPTFilterType::highpass); hp.setCutoffFrequency (25.0f);
     lp.prepare (spec); lp.setType (juce::dsp::StateVariableTPTFilterType::lowpass); lp.setResonance (0.707f);
+    lastFilterType = FilterType::LP;
     chorus.prepare (spec); chorus.setRate (0.32f); chorus.setDepth (0.28f); chorus.setCentreDelay (7.0f); chorus.setFeedback (0.0f);
     reverb.prepare (spec);
-    delayBuf.setSize (2, (int) (sampleRate * 2.5) + 1);
+    lastSpaceParam = -1.0f;
+    reverbTailSamples = 0;
+
+    delayBuf.setSize (2, (int) (sr * 2.5) + 1);
     delayBuf.clear();
     delayWrite = 0;
     fbState[0] = fbState[1] = 0;
-    wetBuf.setSize (2, block);
-    cutoff.reset (sampleRate, 0.03); cutoff.setCurrentAndTargetValue (toneHz (*pTone));
-    echoWet.reset (sampleRate, 0.05); chorusMix.reset (sampleRate, 0.05);
-    for (auto& v : voices) { v.env.setSampleRate (sampleRate); v.zone = nullptr; }
+
+    cutoff.reset (sr, 0.025); cutoff.setCurrentAndTargetValue (toneHz (*pTone));
+    echoWet.reset (sr, 0.04); echoWet.setCurrentAndTargetValue (*pEcho / 100.0f * 0.45f);
+    chorusMix.reset (sr, 0.04); chorusMix.setCurrentAndTargetValue (*pMotion / 100.0f * 0.7f);
+    resSmooth.reset (sr, 0.025); resSmooth.setCurrentAndTargetValue (0.707f);
+    pressSmooth.reset (sr, 0.02); pressSmooth.setCurrentAndTargetValue (0.0f);
+
+    const float initBeat = 60.0f / juce::jlimit (40.0f, 240.0f, hostBpm.load());
+    const float initDl = (float) juce::jlimit (1, delayBuf.getNumSamples() - 2, (int) (initBeat * 0.75 * sr));
+    const float initDr = (float) juce::jlimit (1, delayBuf.getNumSamples() - 2, (int) (initDl * 1.02f));
+    delaySampsL.reset (sr, 0.08); delaySampsL.setCurrentAndTargetValue (initDl);
+    delaySampsR.reset (sr, 0.08); delaySampsR.setCurrentAndTargetValue (initDr);
+
+    cycEnv.prepare (sr);
+    modLfo.prepare (sr);
+    arp.prepare (sr);
+    prevArpOn = pArpOn->load() > 0.5f;
+    monoStackSize = 0;
+    lastMonoNote = -1;
+    sustainPedal = false;
+
+    for (size_t i = 0; i < voices.size(); ++i)
+    {
+        auto& v = voices[i];
+        v.env.setSampleRate (sr);
+        v.zone = nullptr;
+        v.rng = (uint32_t) (0x9e3779b9u + i * 2654435761u);
+    }
 }
 
-void SojuProcessor::startVoice (int note, int vel, int sampleOffset)
+Voice* SojuProcessor::pickVoice (int)
+{
+    for (auto& c : voices)
+        if (! c.active())
+            return &c;
+    // Prefer already-fading (choked/stolen) voices first
+    Voice* best = nullptr;
+    for (auto& c : voices)
+        if (c.stealStep > 0.0f && (best == nullptr || c.stealFade < best->stealFade))
+            best = &c;
+    if (best != nullptr) return best;
+    // Next prefer voices already in release
+    for (auto& c : voices)
+        if (! c.held && ! c.sustained && (best == nullptr || c.age < best->age))
+            best = &c;
+    if (best != nullptr) return best;
+    // Fallback: oldest held voice
+    best = &voices[0];
+    for (auto& c : voices)
+        if (c.age < best->age)
+            best = &c;
+    return best;
+}
+
+int SojuProcessor::heldPhysicalNotes() const
+{
+    int count = 0;
+    for (auto& v : voices)
+        if (v.active() && v.held)
+            ++count;
+    return count;
+}
+
+void SojuProcessor::handleNoteOn (int note, int vel, int sampleOffset)
+{
+    if (vel <= 0) { handleNoteOff (note); return; }
+    if (pArpOn->load() > 0.5f)
+    {
+        arp.noteOn (note, vel, pArpHold->load() > 0.5f);
+        return;
+    }
+    const auto vmode = (VoiceMode) juce::jlimit (0, 3, (int) std::round (pVMode->load()));
+    const bool wasHeld = monoStackSize > 0;
+    if (vmode == VoiceMode::Mono)
+    {
+        // Push note onto mono stack
+        int found = -1;
+        for (int i = 0; i < monoStackSize; ++i) if (monoStack[(size_t) i] == note) found = i;
+        if (found >= 0)
+            for (int i = found; i < monoStackSize - 1; ++i) monoStack[(size_t) i] = monoStack[(size_t) (i + 1)];
+        else if (monoStackSize < (int) monoStack.size())
+            ++monoStackSize;
+        monoStack[(size_t) (monoStackSize - 1)] = note;
+        startVoice (note, vel, sampleOffset, wasHeld && pGlide->load() > 0.5f);
+    }
+    else
+    {
+        startVoice (note, vel, sampleOffset, false);
+    }
+}
+
+void SojuProcessor::handleNoteOff (int note)
+{
+    if (pArpOn->load() > 0.5f)
+    {
+        arp.noteOff (note, pArpHold->load() > 0.5f);
+        return;
+    }
+    const auto vmode = (VoiceMode) juce::jlimit (0, 3, (int) std::round (pVMode->load()));
+    if (vmode == VoiceMode::Mono)
+    {
+        int found = -1;
+        for (int i = 0; i < monoStackSize; ++i) if (monoStack[(size_t) i] == note) found = i;
+        if (found >= 0)
+        {
+            for (int i = found; i < monoStackSize - 1; ++i) monoStack[(size_t) i] = monoStack[(size_t) (i + 1)];
+            --monoStackSize;
+        }
+        if (monoStackSize > 0)
+        {
+            const int prevNote = monoStack[(size_t) (monoStackSize - 1)];
+            for (auto& v : voices)
+                if (v.active() && v.held)
+                {
+                    v.note = prevNote;
+                    v.targetPitchNote = (double) prevNote;
+                    lastMonoNote = prevNote;
+                }
+            return;
+        }
+    }
+    stopNote (note);
+}
+
+void SojuProcessor::handleAllNotesOff (bool immediate)
+{
+    sustainPedal = false;
+    monoStackSize = 0;
+    cycEnv.release();
+    std::array<ArpEvent, Arpeggiator::kMaxEvents> evs {};
+    int evCount = 0;
+    arp.allNotesOff (evs, evCount);
+    const float fastFade = 1.0f / (float) juce::jmax (8.0, 0.005 * sr);
+    for (auto& v : voices)
+    {
+        if (! v.active()) continue;
+        v.held = false;
+        v.sustained = false;
+        v.env.noteOff();
+        if (immediate) v.stealStep = fastFade;
+    }
+}
+
+void SojuProcessor::startVoice (int note, int vel, int sampleOffset, bool legato)
 {
     if (! active)
         return;
     const Zone* zs[8];
     const int nz = active->findZones (note, vel, zs);
+    if (nz <= 0) return;
+
+    const bool firstNote = heldPhysicalNotes() == 0;
+    const auto vmode = (VoiceMode) juce::jlimit (0, 3, (int) std::round (pVMode->load()));
+    const auto cycMode = (CycMode) juce::jlimit (0, 2, (int) std::round (pCMode->load()));
     const float vt = active->velocity;
-    const float vg = (1.0f - vt) + vt * std::pow (vel / 127.0f, 1.6f);
+    const float velNorm = juce::jlimit (0.0f, 1.0f, (float) vel / 127.0f);
+    const float vg = (1.0f - vt) + vt * std::pow (velNorm, 1.6f);
+    const float keyBi = ((float) note - 60.0f) / 60.0f;
+    lastKeyVel = juce::jlimit (-1.0f, 1.0f, 0.5f * keyBi + 0.5f * (velNorm * 2.0f - 1.0f));
+
+    if (firstNote || vmode != VoiceMode::Para)
+        cycEnv.trigger (cycMode);
+
+    // Choke pass BEFORE allocating new voices so multi-layer zones in the same group never choke each other.
+    for (int k = 0; k < nz; ++k)
+    {
+        const int grp = zs[k]->group;
+        if (grp > 0)
+            for (auto& c : voices)
+                if (c.active() && c.zone->group == grp && c.stealStep == 0.0f)
+                    c.stealStep = 1.0f / (float) juce::jmax (8.0, 0.005 * sr);
+    }
+
+    // Mono mode glides/steals active held voices softly
+    if (vmode == VoiceMode::Mono)
+    {
+        if (legato)
+        {
+            bool retargeted = false;
+            for (auto& c : voices)
+                if (c.active() && c.held && c.stealStep == 0.0f)
+                {
+                    c.note = note;
+                    c.targetPitchNote = (double) note;
+                    retargeted = true;
+                }
+            if (retargeted)
+            {
+                lastMonoNote = note;
+                return;
+            }
+        }
+        for (auto& c : voices)
+            if (c.active() && c.stealStep == 0.0f)
+                c.stealStep = 1.0f / (float) juce::jmax (8.0, 0.004 * sr);
+    }
+
+    const bool useUnison = (vmode == VoiceMode::Unison);
+    const int copies = useUnison ? 3 : 1;
+    static constexpr float kUniDetune[3] = { -0.14f, 0.0f, 0.14f };
+    static constexpr float kUniPan[3]    = { -0.65f, 0.0f, 0.65f };
+    const float uniGain = useUnison ? 0.62f : 1.0f;
+
     for (int k = 0; k < nz; ++k)
     {
         const Zone* z = zs[k];
-        if (z->group > 0) // choke: fade out whatever else is sounding in this group
-            for (auto& c : voices)
-                if (c.active() && c.zone->group == z->group && c.stealStep == 0.0f)
-                    c.stealStep = 1.0f / (float) (0.005 * sr);
-        // pick a free voice, else steal the oldest
-        Voice* v = nullptr;
-        for (auto& c : voices) if (! c.active()) { v = &c; break; }
-        if (v == nullptr)
+        for (int u = 0; u < copies; ++u)
         {
-            v = &voices[0];
-            for (auto& c : voices) if (c.age < v->age) v = &c;
-        }
-        v->zone = z;
-        v->note = note;
-        v->xpose = active->mapShift[note & 127];
-        v->pos = 0;
-        v->gain = vg * z->gain * active->gain;
-        v->panL = z->pan > 0 ? 1.0f - z->pan : 1.0f;
-        v->panR = z->pan < 0 ? 1.0f + z->pan : 1.0f;
-        v->held = true; v->sustained = false;
-        v->age = ++ageCounter;
-        v->stealFade = 1.0f; v->stealStep = 0.0f;
-        // a loop always starts from its top when the key goes down (and then runs at the host tempo)
-        v->vt = 0; v->slice = -1; v->xf = 0; v->gate = 1; v->gon[0] = v->gon[1] = false; v->gcount = 0; v->gnext = 0;
-        v->tail = false; v->tfade = 0; v->glim[0] = v->glim[1] = 1e300;
-        // Far above (or below) its recorded note a sample races (or crawls) through its sustain loop, and a long loop then repeats several
-        // times a second - it sounds like a stuttering loop, not a held note. There, keep the sample's own timing
-        // (grains read at the note's pitch) so the loop cycles at its natural rate. Short waveform loops are left alone.
-        {
+            Voice* v = pickVoice();
+            const bool stolen = v->active();
+            const double startPitch = (lastMonoNote >= 0 && (vmode == VoiceMode::Mono || pGlide->load() > 0.5f))
+                ? (double) lastMonoNote : (double) note;
+
+            v->zone = z;
+            v->note = note;
+            v->curPitchNote = startPitch;
+            v->targetPitchNote = (double) note;
+            v->detuneSemitones = useUnison ? kUniDetune[u] : 0.0f;
+            v->xpose = active->mapShift[note & 127];
+            v->pos = 0;
+            v->gain = vg * z->gain * active->gain * uniGain;
+            const float totalPan = juce::jlimit (-1.0f, 1.0f, z->pan + (useUnison ? kUniPan[u] : 0.0f));
+            v->panL = totalPan > 0 ? 1.0f - totalPan : 1.0f;
+            v->panR = totalPan < 0 ? 1.0f + totalPan : 1.0f;
+            v->lastVelNorm = velNorm;
+            v->lastEnv = 0.0f;
+            v->held = true;
+            v->sustained = false;
+            v->age = ++ageCounter;
+            v->stealFade = 1.0f;
+            v->stealStep = 0.0f;
+            v->vt = 0;
+            v->vtEnded = false;
+            v->slice = -1;
+            v->xf = 0;
+            v->gate = 1;
+            for (int g = 0; g < Voice::kMaxGrains; ++g)
+            {
+                v->gon[g] = false;
+                v->gage[g] = 0;
+                v->glim[g] = 1e300;
+            }
+            v->gcount = 0;
+            v->gnext = 0;
+            v->tail = false;
+            v->tfade = 0;
+            v->sampleLoopInit = false;
+            v->scanPos = 0.0;
+
             const bool looped = z->loopEnd > z->loopStart && z->loopStart >= 0;
             const double loopSec = looped ? (z->loopEnd - z->loopStart + 1) / z->sampleRate : 0.0;
             const double up = (double) (note - z->root) + z->tune;
             juce::ignoreUnused (sampleOffset);
             v->keep = ! z->fixed && looped && loopSec >= 0.15 && up > 9.0 && ! (z->bpm > 0 && z->beats > 0);
             if (v->keep)
-            {   // start at full level: one grain already at its peak, its partner rising, so the attack is not softened
+            {
                 const int G = juce::jmax (256, (int) (0.08 * sr)), H = G / 2;
-                v->gpos[0] = v->gpos[1] = 0.0; v->gage[0] = H; v->gage[1] = 0;
-                v->gon[0] = v->gon[1] = true; v->gcount = H; v->gnext = 0;
+                const int stagger = (int) ((v->age * 97) % (uint64_t) juce::jmax (1, H / 2));
+                v->gpos[0] = v->gpos[1] = 0.0;
+                v->gage[0] = H;
+                v->gage[1] = 0;
+                v->gon[0] = v->gon[1] = true;
+                v->gcount = H - stagger;
+                v->gnext = 0;
             }
+
+            juce::ADSR::Parameters ap;
+            ap.attack = juce::jmax (stolen ? 0.002f : 0.0f, attackSec (*pAttack));
+            ap.decay = 1.0f;
+            ap.sustain = 1.0f;
+            ap.release = releaseSec (*pRelease);
+            v->env.setParameters (ap);
+            v->env.reset();
+            v->env.noteOn();
         }
-        juce::ADSR::Parameters ap;
-        ap.attack = attackSec (*pAttack);
-        ap.decay = 1.0f; ap.sustain = 1.0f;
-        ap.release = releaseSec (*pRelease);
-        v->env.setParameters (ap);
-        v->env.reset();
-        v->env.noteOn();
     }
+    lastMonoNote = note;
 }
 
 void SojuProcessor::stopNote (int note)
@@ -223,14 +570,16 @@ void SojuProcessor::stopNote (int note)
     for (auto& v : voices)
         if (v.active() && v.note == note && v.held)
         {
-            if (oneshot) { v.held = false; continue; } // plays to the end of its sample
+            if (oneshot) { v.held = false; continue; }
             v.held = false;
             if (sustainPedal) v.sustained = true;
             else v.env.noteOff();
         }
+    if (heldPhysicalNotes() == 0 && ! sustainPedal)
+        cycEnv.release();
 }
 
-static inline float hermite (float xm1, float x0, float x1, float x2, float t)
+static inline float hermite (float xm1, float x0, float x1, float x2, float t) noexcept
 {
     const float c = (x1 - xm1) * 0.5f;
     const float v = x0 - x1;
@@ -240,113 +589,151 @@ static inline float hermite (float xm1, float x0, float x1, float x2, float t)
     return ((((a * t) - b) * t + c) * t + x0);
 }
 
-void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int num)
+static inline void readZoneHermite (const float* c0, const float* c1, int len, bool loop, int ls, int ll, int le,
+                                    double p, float& l, float& r) noexcept
 {
-    auto* L = out.getWritePointer (0, start);
-    auto* R = out.getWritePointer (1, start);
-    const float relS = releaseSec (*pRelease);
-    const bool sync = syncOn() && hostKnown;
-    const float host = hostBpm.load();
-    for (auto& v : voices)
+    auto at = [&] (const float* d, int i) noexcept -> float
     {
-        if (! v.active()) continue;
-        const Zone& z = *v.zone;
-        const int len = z.data.getNumSamples();
-        const bool loop = z.loopEnd > z.loopStart && z.loopStart >= 0;
-        const int ls = z.loopStart, le = z.loopEnd, ll = le - ls + 1;
-        const float* c0 = z.data.getReadPointer (0);
-        const float* c1 = z.data.getReadPointer (z.data.getNumChannels() > 1 ? 1 : 0);
-        v.inc = std::pow (2.0, ((z.fixed ? 0 : v.note - z.root) + v.xpose + z.tune + bend) / 12.0) * z.sampleRate / sr;
-        if (! v.held && ! v.sustained) { auto p = v.env.getParameters(); if (p.release != relS) { p.release = relS; v.env.setParameters (p); } }
-        auto at = [&] (const float* d, int i) -> float
-        {
-            if (i < 0) return 0.0f;
-            if (loop && i > le) i = ls + (i - ls) % ll;
-            return i < len ? d[i] : 0.0f;
-        };
-        auto read = [&] (double p, float& l, float& r)
-        {
-            const int i = (int) p;
-            const float t = (float) (p - i);
-            if (i >= 1 && i + 2 < len && ! (loop && i + 2 > le))
-            {
-                l = hermite (c0[i - 1], c0[i], c0[i + 1], c0[i + 2], t);
-                r = hermite (c1[i - 1], c1[i], c1[i + 1], c1[i + 2], t);
-            }
-            else
-            {
-                l = hermite (at (c0, i - 1), at (c0, i), at (c0, i + 1), at (c0, i + 2), t);
-                r = hermite (at (c1, i - 1), at (c1, i), at (c1, i + 1), at (c1, i + 2), t);
-            }
-        };
+        if (i < 0) return 0.0f;
+        if (loop && i > le && ll > 0) i = ls + (i - ls) % ll;
+        return i < len ? d[i] : 0.0f;
+    };
+    const int i = (int) p;
+    const float t = (float) (p - i);
+    if (i >= 1 && i + 2 < len && ! (loop && i + 2 > le))
+    {
+        l = hermite (c0[i - 1], c0[i], c0[i + 1], c0[i + 2], t);
+        r = hermite (c1[i - 1], c1[i], c1[i + 1], c1[i + 2], t);
+    }
+    else
+    {
+        l = hermite (at (c0, i - 1), at (c0, i), at (c0, i + 1), at (c0, i + 2), t);
+        r = hermite (at (c1, i - 1), at (c1, i), at (c1, i + 1), at (c1, i + 2), t);
+    }
+}
 
-        const bool synced = sync && z.bpm > 0 && z.beats > 0 && host > 20.0f;
-        const bool stretch = synced || v.keep;
-        if (! stretch)
+void SojuProcessor::renderClassicVoice (Voice& v, float* L, float* R, int num, bool sync, float host, float relS,
+                                        float modPitchSemi, int octaveSemi, double glideCoeff)
+{
+    const Zone& z = *v.zone;
+    const int len = z.data.getNumSamples();
+    if (len <= 0) { v.zone = nullptr; return; }
+    const bool loop = z.loopEnd > z.loopStart && z.loopStart >= 0 && z.loopEnd < len;
+    const int ls = z.loopStart, le = z.loopEnd, ll = le - ls + 1;
+    const float* c0 = z.data.getReadPointer (0);
+    const float* c1 = z.data.getReadPointer (z.data.getNumChannels() > 1 ? 1 : 0);
+
+    if (glideCoeff > 0.0)
+        v.curPitchNote += (v.targetPitchNote - v.curPitchNote) * (1.0 - std::pow (glideCoeff, num));
+    else
+        v.curPitchNote = v.targetPitchNote;
+
+    const double pitchSemi = (z.fixed ? 0.0 : (v.curPitchNote - z.root)) + v.xpose + z.tune + bend + v.detuneSemitones + modPitchSemi + octaveSemi;
+    v.inc = std::pow (2.0, pitchSemi / 12.0) * z.sampleRate / sr;
+
+    if (! v.held && ! v.sustained)
+    {
+        auto p = v.env.getParameters();
+        if (std::abs (p.release - relS) > 1e-5f) { p.release = relS; v.env.setParameters (p); }
+    }
+
+    auto at = [&] (const float* d, int i) noexcept -> float
+    {
+        if (i < 0) return 0.0f;
+        if (loop && i > le && ll > 0) i = ls + (i - ls) % ll;
+        return i < len ? d[i] : 0.0f;
+    };
+
+    const bool synced = sync && z.bpm > 0 && z.beats > 0 && host > 20.0f;
+    const bool stretch = synced || v.keep;
+    if (! stretch)
+    {
+        for (int s = 0; s < num; ++s)
         {
-            for (int s = 0; s < num; ++s)
+            const float envVal = v.env.getNextSample();
+            v.lastEnv = envVal;
+            const float e = envVal * v.gain * v.stealFade;
+            float l, r;
+            readZoneHermite (c0, c1, len, loop, ls, ll, le, v.pos, l, r);
+            L[s] += l * e * v.panL;
+            R[s] += r * e * v.panR;
+            v.pos += v.inc;
+            if (v.stealStep > 0.0f)
             {
-                const float e = v.env.getNextSample() * v.gain * v.stealFade;
-                float l, r;
-                read (v.pos, l, r);
-                L[s] += l * e * v.panL;
-                R[s] += r * e * v.panR;
-                v.pos += v.inc;
-                if (v.stealStep > 0.0f)
-                {
-                    v.stealFade -= v.stealStep;
-                    if (v.stealFade <= 0.0f) { v.zone = nullptr; break; }
-                }
-                if (loop) { while (v.pos > le + 1) v.pos -= ll; }
-                else if (v.pos >= len) { v.zone = nullptr; break; }
-                if (! v.env.isActive()) { v.zone = nullptr; break; }
+                v.stealFade -= v.stealStep;
+                if (v.stealFade <= 0.0f) { v.zone = nullptr; break; }
             }
-            continue;
+            if (loop) { while (v.pos > le + 1) v.pos -= ll; }
+            else if (v.pos >= len) { v.zone = nullptr; break; }
+            if (! v.env.isActive()) { v.zone = nullptr; break; }
         }
+        return;
+    }
 
-        // ---- tempo-synced playback: the recording's timeline (vt) runs at host/original tempo, while the sound
-        // itself plays at its own pitch. Sliced zones re-trigger each hit on time (drums keep their attack);
-        // the rest use two overlapping 60 ms grains.
-        const double tempoInc = synced ? (double) host / z.bpm * z.sampleRate / sr : z.sampleRate / sr;
-        const double end = loop ? (double) le + 1 : (double) len;
-        const double wrapTo = loop ? (double) ls : -1.0;
-        const int ns = synced ? (int) z.slices.size() : 0;
-        const int xfN = juce::jmax (16, (int) (0.003 * sr));
-        const int G = juce::jmax (256, (int) ((synced ? 0.06 : 0.08) * sr)), H = G / 2;
-        const double fadeSrc = 0.004 * z.sampleRate;
-        const int HS = juce::jmax (128, (int) (0.025 * sr));     // slice tails: 50 ms grains
-        // WSOLA: start a new grain where the waveform lines up with the grain it takes over from, so the two add up
-        // without phase cancellation (no flutter at the grain rate)
-        auto align = [&] (double target, int other) -> double
+    // ---- tempo-synced playback with reduced-CPU WSOLA ----
+    const double tempoInc = synced ? (double) host / z.bpm * z.sampleRate / sr : z.sampleRate / sr;
+    const double end = loop ? (double) le + 1 : (double) len;
+    const double wrapTo = loop ? (double) ls : -1.0;
+    const int ns = synced ? (int) z.slices.size() : 0;
+    const int xfN = juce::jmax (16, (int) (0.003 * sr));
+    const int G = juce::jmax (256, (int) ((synced ? 0.06 : 0.08) * sr)), H = G / 2;
+    const double fadeSrc = 0.004 * z.sampleRate;
+    const int HS = juce::jmax (128, (int) (0.025 * sr));
+
+    auto align = [&] (double target, int other) noexcept -> double
+    {
+        if (! v.gon[other]) return target;
+        const double pOld = v.gpos[other];
+        const int D = juce::jmax (8, (int) (0.008 * z.sampleRate));
+        constexpr int W = 32;
+        const double step = juce::jmax (1.0, v.inc);
+        float ref[W];
+        double rr = 0;
+        for (int j = 0; j < W; ++j)
         {
-            if (! v.gon[other]) return target;
-            const double pOld = v.gpos[other];
-            const int D = juce::jmax (8, (int) (0.010 * z.sampleRate));
-            const int W = 64;
-            const double step = juce::jmax (1.0, v.inc);
-            float ref[W]; double rr = 0;
-            for (int j = 0; j < W; ++j) { ref[j] = at (c0, (int) (pOld + j * step)); rr += ref[j] * ref[j]; }
-            if (rr <= 1e-9) return target;
-            auto score = [&] (int d) -> double
+            ref[j] = at (c0, (int) (pOld + j * step));
+            rr += ref[j] * ref[j];
+        }
+        if (rr <= 1e-9) return target;
+        auto score = [&] (int d) noexcept -> double
+        {
+            const double p0 = target + d;
+            if (p0 < 0) return -2.0;
+            double xy = 0, yy = 0;
+            for (int j = 0; j < W; ++j)
             {
-                const double p0 = target + d;
-                if (p0 < 0) return -2.0;
-                double xy = 0, yy = 0;
-                for (int j = 0; j < W; ++j) { const float y = at (c0, (int) (p0 + j * step)); xy += ref[j] * y; yy += y * y; }
-                return xy / std::sqrt (rr * yy + 1e-12);
-            };
-            double best = -2.0; int bestD = 0;
-            for (int d = -D; d <= D; d += 4) { const double c = score (d); if (c > best) { best = c; bestD = d; } }
-            const int cd = bestD;
-            for (int d = cd - 3; d <= cd + 3; ++d) { const double c = score (d); if (c > best) { best = c; bestD = d; } }
-            return juce::jmax (0.0, target + bestD);
+                const float y = at (c0, (int) (p0 + j * step));
+                xy += ref[j] * y;
+                yy += y * y;
+            }
+            return (yy > 1e-12) ? (xy * xy / (rr * yy)) * (xy >= 0.0 ? 1.0 : -1.0) : 0.0;
         };
-        bool ended = false;
-        for (int s = 0; s < num && ! ended; ++s)
+        double best = -2.0;
+        int bestD = 0;
+        for (int d = -D; d <= D; d += 4)
         {
-            const float e = v.env.getNextSample() * v.gain * v.stealFade;
-            float l = 0, r = 0;
-            if (ns > 0)
+            const double c = score (d);
+            if (c > best) { best = c; bestD = d; }
+        }
+        const int cd = bestD;
+        for (int d = cd - 2; d <= cd + 2; ++d)
+        {
+            const double c = score (d);
+            if (c > best) { best = c; bestD = d; }
+        }
+        return juce::jmax (0.0, target + bestD);
+    };
+
+    for (int s = 0; s < num; ++s)
+    {
+        const float envVal = v.env.getNextSample();
+        v.lastEnv = envVal;
+        const float e = envVal * v.gain * v.stealFade;
+        float l = 0, r = 0;
+
+        if (ns > 0)
+        {
+            if (! v.vtEnded)
             {
                 int k = (v.slice >= 0 && v.slice < ns && z.slices[(size_t) v.slice] <= v.vt) ? v.slice : -1;
                 if (v.slice == -3) k = -1;
@@ -362,9 +749,7 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
                 const double sStart = (double) z.slices[(size_t) k];
                 const double nextStart = k + 1 < ns ? (double) z.slices[(size_t) k + 1] : end;
                 const double Lk = nextStart - sStart;
-                // q: how much of the timeline passes per frame of sound. Below 1 (slower tempo, or pitched up) a hit
-                // runs out before the next one is due: play its attack as recorded, then stretch its tail to fit.
-                const double q = tempoInc / v.inc;
+                const double q = tempoInc / juce::jmax (1e-4, v.inc);
                 const bool hybrid = q < 0.97 && Lk > 0.03 * z.sampleRate;
                 const double Tw = juce::jmin (0.045 * z.sampleRate, 0.5 * Lk);
                 float dg = 1.0f;
@@ -376,20 +761,11 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
                 }
                 if (dg > 0.0f)
                 {
-                    read (v.pos, l, r);
+                    readZoneHermite (c0, c1, len, loop, ls, ll, le, v.pos, l, r);
                     if (! hybrid && v.pos > nextStart - fadeSrc) v.gate = (float) juce::jmax (0.0, (nextStart - v.pos) / fadeSrc);
                     if (hybrid && v.pos > nextStart - fadeSrc) dg *= (float) juce::jmax (0.0, (nextStart - v.pos) / fadeSrc);
                     l *= v.gate * dg; r *= v.gate * dg;
                     v.pos += v.inc;
-                }
-                if (v.xf > 0.0f)
-                {
-                    float pl, pr;
-                    read (v.prevPos, pl, pr);
-                    l = l * (1.0f - v.xf) + pl * v.xf;
-                    r = r * (1.0f - v.xf) + pr * v.xf;
-                    v.prevPos += v.inc;
-                    v.xf -= 1.0f / (float) xfN;
                 }
                 if (hybrid && v.tail)
                 {
@@ -404,56 +780,347 @@ void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int 
                     }
                     --v.gcount;
                 }
-                for (int g = 0; g < 2; ++g)      // tail grains (also those still ringing from the hit before)
-                {
-                    if (! v.gon[g]) continue;
-                    const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) v.gage[g] / (float) (2 * HS));
-                    const float lim = (float) juce::jlimit (0.0, 1.0, (v.glim[g] - v.gpos[g]) / fadeSrc);
-                    float gl, gr;
-                    read (v.gpos[g], gl, gr);
-                    l += gl * w * lim; r += gr * w * lim;
-                    v.gpos[g] += v.inc;
-                    if (++v.gage[g] >= 2 * HS || lim <= 0.0f) v.gon[g] = false;
-                }
             }
-            else
+            if (v.xf > 0.0f)
+            {
+                float pl, pr;
+                readZoneHermite (c0, c1, len, loop, ls, ll, le, v.prevPos, pl, pr);
+                l = l * (1.0f - v.xf) + pl * v.xf;
+                r = r * (1.0f - v.xf) + pr * v.xf;
+                v.prevPos += v.inc;
+                v.xf -= 1.0f / (float) xfN;
+            }
+            bool anyGrain = false;
+            for (int g = 0; g < 2; ++g)
+            {
+                if (! v.gon[g]) continue;
+                anyGrain = true;
+                const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) v.gage[g] / (float) (2 * HS));
+                const float lim = (float) juce::jlimit (0.0, 1.0, (v.glim[g] - v.gpos[g]) / fadeSrc);
+                float gl, gr;
+                readZoneHermite (c0, c1, len, loop, ls, ll, le, v.gpos[g], gl, gr);
+                l += gl * w * lim; r += gr * w * lim;
+                v.gpos[g] += v.inc;
+                if (++v.gage[g] >= 2 * HS || lim <= 0.0f) v.gon[g] = false;
+            }
+            if (v.vtEnded && ! anyGrain && v.xf <= 0.0f)
+            {
+                v.zone = nullptr;
+                break;
+            }
+        }
+        else
+        {
+            if (! v.vtEnded)
             {
                 if (v.gcount <= 0)
                 {
-                    const double start = align (v.vt, v.gnext ^ 1);
-                    v.gpos[v.gnext] = start; v.gage[v.gnext] = 0; v.gon[v.gnext] = true;
+                    const double st = align (v.vt, v.gnext ^ 1);
+                    v.gpos[v.gnext] = st; v.gage[v.gnext] = 0; v.gon[v.gnext] = true;
                     v.gnext ^= 1; v.gcount = H;
                 }
                 --v.gcount;
-                for (int g = 0; g < 2; ++g)
-                {
-                    if (! v.gon[g]) continue;
-                    const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) v.gage[g] / (float) G);
-                    float gl, gr;
-                    double gp = v.gpos[g];
-                    if (wrapTo >= 0) { while (gp >= end) gp -= end - wrapTo; }
-                    read (gp, gl, gr);
-                    l += gl * w; r += gr * w;
-                    v.gpos[g] += v.inc;
-                    if (++v.gage[g] >= G) v.gon[g] = false;
-                }
             }
-            L[s] += l * e * v.panL;
-            R[s] += r * e * v.panR;
+            bool anyGrain = false;
+            for (int g = 0; g < 2; ++g)
+            {
+                if (! v.gon[g]) continue;
+                anyGrain = true;
+                const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) v.gage[g] / (float) G);
+                float gl, gr;
+                double gp = v.gpos[g];
+                if (wrapTo >= 0) { while (gp >= end) gp -= end - wrapTo; }
+                readZoneHermite (c0, c1, len, loop, ls, ll, le, gp, gl, gr);
+                l += gl * w; r += gr * w;
+                v.gpos[g] += v.inc;
+                if (++v.gage[g] >= G) v.gon[g] = false;
+            }
+            if (v.vtEnded && ! anyGrain)
+            {
+                v.zone = nullptr;
+                break;
+            }
+        }
+
+        L[s] += l * e * v.panL;
+        R[s] += r * e * v.panR;
+        if (! v.vtEnded)
+        {
             v.vt += tempoInc;
             if (v.vt >= end)
             {
                 if (wrapTo >= 0) { v.vt = wrapTo + std::fmod (v.vt - end, end - wrapTo); v.slice = -3; }
-                else ended = true;   // one-shot: let the last slice / grains finish below
+                else v.vtEnded = true; // let active slice/grain tails ring out smoothly
             }
-            if (v.stealStep > 0.0f)
-            {
-                v.stealFade -= v.stealStep;
-                if (v.stealFade <= 0.0f) { v.zone = nullptr; break; }
-            }
-            if (! v.env.isActive()) { v.zone = nullptr; break; }
         }
-        if (ended && v.zone != nullptr) { v.zone = nullptr; }
+        if (v.stealStep > 0.0f)
+        {
+            v.stealFade -= v.stealStep;
+            if (v.stealFade <= 0.0f) { v.zone = nullptr; break; }
+        }
+        if (! v.env.isActive()) { v.zone = nullptr; break; }
+    }
+}
+
+void SojuProcessor::renderSampleVoice (Voice& v, float* L, float* R, int num, float relS,
+                                       float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff)
+{
+    const Zone& z = *v.zone;
+    const int len = z.data.getNumSamples();
+    if (len <= 16) { v.zone = nullptr; return; }
+    const float* c0 = z.data.getReadPointer (0);
+    const float* c1 = z.data.getReadPointer (z.data.getNumChannels() > 1 ? 1 : 0);
+
+    const int startFrame = juce::jlimit (0, len - 17, (int) (p1 * (float) (len - 17)));
+    const int winLen = juce::jmax (16, (int) (juce::jlimit (0.01f, 1.0f, p2) * (float) (len - startFrame)));
+    const int endFrame = juce::jmin (len - 1, startFrame + winLen - 1);
+    const bool doLoop = p3 > 0.5f;
+    const float edgeAmt = doLoop ? (p3 - 0.5f) * 2.0f : (0.5f - p3) * 2.0f;
+    const int fadeLen = juce::jlimit (16, juce::jmax (16, winLen / 3), (int) (edgeAmt * (float) winLen * 0.25f) + 32);
+
+    if (! v.sampleLoopInit)
+    {
+        v.pos = (double) startFrame;
+        v.sampleLoopInit = true;
+    }
+
+    if (glideCoeff > 0.0)
+        v.curPitchNote += (v.targetPitchNote - v.curPitchNote) * (1.0 - std::pow (glideCoeff, num));
+    else
+        v.curPitchNote = v.targetPitchNote;
+
+    const double pitchSemi = (z.fixed ? 0.0 : (v.curPitchNote - z.root)) + v.xpose + z.tune + bend + v.detuneSemitones + modPitchSemi + octaveSemi;
+    v.inc = std::pow (2.0, pitchSemi / 12.0) * z.sampleRate / sr;
+
+    if (! v.held && ! v.sustained)
+    {
+        auto p = v.env.getParameters();
+        if (std::abs (p.release - relS) > 1e-5f) { p.release = relS; v.env.setParameters (p); }
+    }
+
+    for (int s = 0; s < num; ++s)
+    {
+        if (v.pos < startFrame) v.pos = (double) startFrame;
+        const float envVal = v.env.getNextSample();
+        v.lastEnv = envVal;
+        const float e = envVal * v.gain * v.stealFade;
+
+        float l, r;
+        readZoneHermite (c0, c1, len, false, 0, len, len - 1, v.pos, l, r);
+
+        // Soft edge fade or seamless wrap crossfade at slice boundaries
+        float winGain = 1.0f;
+        const double distEnd = (double) endFrame - v.pos;
+        const double distStart = v.pos - (double) startFrame;
+        if (doLoop && distEnd < fadeLen)
+        {
+            const float a = (float) juce::jlimit (0.0, 1.0, 1.0 - distEnd / (double) fadeLen);
+            double wrapP = juce::jlimit (0.0, (double) (len - 1), (double) startFrame + ((double) fadeLen - distEnd));
+            float wl, wr;
+            readZoneHermite (c0, c1, len, false, 0, len, len - 1, wrapP, wl, wr);
+            l = l * (1.0f - a) + wl * a;
+            r = r * (1.0f - a) + wr * a;
+        }
+        else
+        {
+            if (distStart < fadeLen) winGain *= (float) juce::jlimit (0.0, 1.0, distStart / (double) fadeLen);
+            if (distEnd < fadeLen) winGain *= (float) juce::jlimit (0.0, 1.0, distEnd / (double) fadeLen);
+        }
+
+        L[s] += l * winGain * e * v.panL;
+        R[s] += r * winGain * e * v.panR;
+        v.pos += v.inc;
+
+        if (doLoop)
+        {
+            if (v.pos >= (double) endFrame) v.pos = (double) startFrame + std::fmod (v.pos - (double) endFrame, (double) juce::jmax (1, winLen));
+        }
+        else if (v.pos >= (double) endFrame)
+        {
+            v.zone = nullptr;
+            break;
+        }
+        if (v.stealStep > 0.0f)
+        {
+            v.stealFade -= v.stealStep;
+            if (v.stealFade <= 0.0f) { v.zone = nullptr; break; }
+        }
+        if (! v.env.isActive()) { v.zone = nullptr; break; }
+    }
+}
+
+void SojuProcessor::renderGranularVoice (Voice& v, EngineMode engine, float* L, float* R, int num, float relS,
+                                         float p1, float p2, float p3, float modPitchSemi, int octaveSemi, double glideCoeff, float bpm)
+{
+    const Zone& z = *v.zone;
+    const int len = z.data.getNumSamples();
+    if (len <= 16) { v.zone = nullptr; return; }
+    const float* c0 = z.data.getReadPointer (0);
+    const float* c1 = z.data.getReadPointer (z.data.getNumChannels() > 1 ? 1 : 0);
+
+    if (glideCoeff > 0.0)
+        v.curPitchNote += (v.targetPitchNote - v.curPitchNote) * (1.0 - std::pow (glideCoeff, num));
+    else
+        v.curPitchNote = v.targetPitchNote;
+
+    const double pitchSemi = (z.fixed ? 0.0 : (v.curPitchNote - z.root)) + v.xpose + z.tune + bend + v.detuneSemitones + modPitchSemi + octaveSemi;
+    v.inc = std::pow (2.0, pitchSemi / 12.0) * z.sampleRate / sr;
+
+    if (! v.held && ! v.sustained)
+    {
+        auto p = v.env.getParameters();
+        if (std::abs (p.release - relS) > 1e-5f) { p.release = relS; v.env.setParameters (p); }
+    }
+
+    int grainLen = 2048;
+    int interval = 512;
+    float normGain = 0.65f;
+
+    if (engine == EngineMode::ScanGrains)
+    {
+        grainLen = juce::jmax (256, (int) ((0.015f + p2 * 0.235f) * (float) sr));
+        interval = juce::jmax (64, grainLen / 3);
+        normGain = 0.7f;
+    }
+    else if (engine == EngineMode::CloudGrains)
+    {
+        grainLen = juce::jmax (384, (int) ((0.06f + p3 * 0.28f) * (float) sr));
+        const float density = 1.0f + p2 * 3.0f; // 1..4 overlapping grains
+        interval = juce::jmax (64, (int) ((float) grainLen / density));
+        normGain = 0.55f;
+    }
+    else // HitGrains
+    {
+        const double hz = 2.0 + p2 * 22.0 * (bpm / 120.0);
+        interval = juce::jmax (64, (int) (sr / juce::jlimit (1.5, 40.0, hz)));
+        grainLen = juce::jmax (128, (int) ((float) interval * (0.35f + p3 * 0.9f)));
+        normGain = 0.9f;
+    }
+
+    const double basePos = (double) juce::jlimit (0, len - 1, (int) (p1 * (float) (len - 1)));
+    const double scanRate = engine == EngineMode::ScanGrains ? (p3 * 1.5 * z.sampleRate / sr) : 0.0;
+
+    for (int s = 0; s < num; ++s)
+    {
+        if (engine == EngineMode::ScanGrains)
+        {
+            v.scanPos += scanRate;
+            if (basePos + v.scanPos >= len) v.scanPos = 0.0;
+        }
+
+        if (v.gcount <= 0)
+        {
+            int slot = -1;
+            for (int g = 0; g < Voice::kMaxGrains; ++g)
+                if (! v.gon[g]) { slot = g; break; }
+            if (slot < 0) slot = v.gnext;
+            v.gnext = (slot + 1) % Voice::kMaxGrains;
+
+            double gp = basePos;
+            float pan = 0.0f;
+            float pmul = 1.0f;
+            if (engine == EngineMode::ScanGrains)
+            {
+                const double jitter = (rand01 (v.rng) * 2.0 - 1.0) * p3 * 0.08 * len;
+                gp = std::fmod (basePos + v.scanPos + jitter + len, (double) len);
+            }
+            else if (engine == EngineMode::CloudGrains)
+            {
+                const double spread = (0.01 + p3 * 0.25) * len;
+                gp = juce::jlimit (0.0, (double) (len - 1), basePos + (rand01 (v.rng) * 2.0 - 1.0) * spread);
+                pan = (rand01 (v.rng) * 2.0f - 1.0f) * p3 * 0.85f;
+                pmul = 1.0f + (rand01 (v.rng) * 2.0f - 1.0f) * p3 * 0.025f;
+            }
+            else // HitGrains
+            {
+                const double jitter = (rand01 (v.rng) * 2.0 - 1.0) * p3 * 0.06 * len;
+                gp = juce::jlimit (0.0, (double) (len - 1), basePos + jitter);
+                pan = (rand01 (v.rng) * 2.0f - 1.0f) * p3 * 0.45f;
+            }
+
+            v.gpos[slot] = gp;
+            v.gage[slot] = 0;
+            v.glen[slot] = grainLen;
+            v.gpanL[slot] = pan > 0.0f ? 1.0f - pan : 1.0f;
+            v.gpanR[slot] = pan < 0.0f ? 1.0f + pan : 1.0f;
+            v.gpitch[slot] = pmul;
+            v.gon[slot] = true;
+            v.gcount = interval;
+        }
+        --v.gcount;
+
+        const float envVal = v.env.getNextSample();
+        v.lastEnv = envVal;
+        const float e = envVal * v.gain * v.stealFade * normGain;
+
+        float l = 0.0f, r = 0.0f;
+        for (int g = 0; g < Voice::kMaxGrains; ++g)
+        {
+            if (! v.gon[g]) continue;
+            const int gL = juce::jmax (1, v.glen[g]);
+            const float ph = (float) v.gage[g] / (float) gL;
+            float w = 0.0f;
+            if (engine == EngineMode::HitGrains)
+            {
+                // Sharp percussive attack, exponential decay
+                w = ph < 0.04f ? ph / 0.04f : std::exp (-ph * (3.5f - p3 * 2.0f));
+            }
+            else
+            {
+                w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * ph);
+            }
+            float gl, gr;
+            double gp = v.gpos[g];
+            while (gp >= len) gp -= len;
+            if (gp < 0) gp = 0;
+            readZoneHermite (c0, c1, len, false, 0, len, len - 1, gp, gl, gr);
+            l += gl * w * v.gpanL[g];
+            r += gr * w * v.gpanR[g];
+            v.gpos[g] += v.inc * (double) v.gpitch[g];
+            if (++v.gage[g] >= gL) v.gon[g] = false;
+        }
+
+        L[s] += l * e * v.panL;
+        R[s] += r * e * v.panR;
+        if (v.stealStep > 0.0f)
+        {
+            v.stealFade -= v.stealStep;
+            if (v.stealFade <= 0.0f) { v.zone = nullptr; break; }
+        }
+        if (! v.env.isActive()) { v.zone = nullptr; break; }
+    }
+}
+
+void SojuProcessor::renderVoices (juce::AudioBuffer<float>& out, int start, int num,
+                                  EngineMode engine, float modP1, float modP2, float modP3,
+                                  float modPitchSemi, float glideSec, int octaveSemi, VoiceMode vmode)
+{
+    if (num <= 0) return;
+    auto* L = out.getWritePointer (0, start);
+    auto* R = out.getWritePointer (1, start);
+    const float relS = releaseSec (*pRelease);
+    const bool sync = syncOn() && hostKnown.load();
+    const float host = hostBpm.load();
+    const double glideCoeff = (glideSec > 0.001f && (vmode == VoiceMode::Mono || vmode == VoiceMode::Poly || vmode == VoiceMode::Unison || vmode == VoiceMode::Para))
+        ? std::exp (-1.0 / (glideSec * sr)) : 0.0;
+
+    for (auto& v : voices)
+    {
+        if (! v.active()) continue;
+        switch (engine)
+        {
+            case EngineMode::Classic:
+                renderClassicVoice (v, L, R, num, sync, host, relS, modPitchSemi, octaveSemi, glideCoeff);
+                break;
+            case EngineMode::Sample:
+                renderSampleVoice (v, L, R, num, relS, modP1, modP2, modP3, modPitchSemi, octaveSemi, glideCoeff);
+                break;
+            case EngineMode::ScanGrains:
+            case EngineMode::CloudGrains:
+            case EngineMode::HitGrains:
+                renderGranularVoice (v, engine, L, R, num, relS, modP1, modP2, modP3, modPitchSemi, octaveSemi, glideCoeff, host);
+                break;
+        }
     }
 }
 
@@ -462,83 +1129,237 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     juce::ScopedNoDenormals nd;
     buffer.clear();
     const int n = buffer.getNumSamples();
+    if (buffer.getNumChannels() < 2 || n <= 0)
+    {
+        midi.clear();
+        return;
+    }
 
-    if (hasPending.load())
+    if (hasPending.load (std::memory_order_acquire))
     {
         const juce::SpinLock::ScopedTryLockType sl (swapLock);
         if (sl.isLocked() && retired == nullptr)
         {
             retired = std::move (active);
             active = std::move (pending);
-            hasPending = false;
+            hasPending.store (false, std::memory_order_release);
             loopsInPatch = active && active->hasLoops;
             for (auto& v : voices) v.zone = nullptr;
             notifyLoaded = true;
         }
     }
+
     {
-        bool known = false, playing = false;
+        bool known = false;
         if (auto* ph = getPlayHead())
             if (auto pos = ph->getPosition())
-            {
                 if (auto bpm = pos->getBpm()) { hostBpm = (float) *bpm; known = true; }
-                playing = pos->getIsPlaying();
-                if (auto ppq = pos->getPpqPosition()) blockPpq = *ppq; else playing = false;
-            }
-        hostKnown = known; hostPlaying = playing;
+        hostKnown = known;
     }
+
+    // ---- Evaluate MicroFreak modulators ----
+    const auto cycMode = (CycMode) juce::jlimit (0, 2, (int) std::round (pCMode->load()));
+    const float cycVal = cycEnv.process (n, cycMode,
+                                         cycTimeSec (pCRise->load() / 100.0f),
+                                         cycTimeSec (pCFall->load() / 100.0f),
+                                         pCShape->load() / 100.0f,
+                                         pCAmt->load() / 100.0f);
+    const auto lfoShape = (LfoShape) juce::jlimit (0, 5, (int) std::round (pLShape->load()));
+    const float lfoVal = modLfo.process (n, lfoShape, pLRate->load() / 100.0f,
+                                         pLSync->load() > 0.5f, hostBpm.load());
+    float envPeak = 0.0f;
+    for (auto& v : voices)
+        if (v.active() && v.lastEnv > envPeak) envPeak = v.lastEnv;
+
+    pressSmooth.setTargetValue (juce::jlimit (0.0f, 1.0f, juce::jmax (modWheel, aftertouch)));
+    pressSmooth.skip (n - 1);
+    const float pressVal = pressSmooth.getNextValue();
+
+    const float srcVals[kModSources] = { cycVal, envPeak, lfoVal, pressVal, lastKeyVel };
+    for (int s = 0; s < kModSources; ++s)
+        uiModSrc[(size_t) s].store (srcVals[s], std::memory_order_relaxed);
+
+    float dest[kModDests] = {};
+    for (int s = 0; s < kModSources; ++s)
+        for (int d = 0; d < kModDests; ++d)
+            dest[d] += srcVals[s] * (pMod[(size_t) s][(size_t) d]->load() / 100.0f);
+
+    const auto engine = (EngineMode) juce::jlimit (0, 4, (int) std::round (pEngine->load()));
+    const float modP1 = juce::jlimit (0.0f, 1.0f, pP1->load() / 100.0f + dest[1]);
+    const float modP2 = juce::jlimit (0.0f, 1.0f, pP2->load() / 100.0f + dest[2]);
+    const float modP3 = juce::jlimit (0.0f, 1.0f, pP3->load() / 100.0f + dest[3]);
+    const float modPitchSemi = dest[0] * 24.0f;
+    const auto vmode = (VoiceMode) juce::jlimit (0, 3, (int) std::round (pVMode->load()));
+    const float glideSec = glideTimeSec (pGlide->load() / 100.0f);
+    const int octaveSemi = juce::jlimit (-2, 2, (int) std::round (pOct->load())) * 12;
+
+    // ---- Handle MIDI + Arpeggiator ----
+    const bool arpOn = pArpOn->load() > 0.5f;
+    const bool arpHold = pArpHold->load() > 0.5f;
+    arp.setHold (arpHold);
+
+    std::array<ArpEvent, Arpeggiator::kMaxEvents> arpEvents {};
+    int arpEvCount = 0;
+
+    if (prevArpOn && ! arpOn)
+    {
+        arp.releaseActive (0, arpEvents, arpEvCount);
+        arp.allNotesOff (arpEvents, arpEvCount);
+    }
+    prevArpOn = arpOn;
 
     int done = 0;
     for (const auto m : midi)
     {
         const auto msg = m.getMessage();
         const int at = juce::jlimit (0, n, m.samplePosition);
-        if (at > done) { renderVoices (buffer, done, at - done); done = at; }
-        if (msg.isNoteOn()) startVoice (msg.getNoteNumber(), msg.getVelocity(), at);
-        else if (msg.isNoteOff()) stopNote (msg.getNoteNumber());
+        if (at > done && ! arpOn) { renderVoices (buffer, done, at - done, engine, modP1, modP2, modP3, modPitchSemi, glideSec, octaveSemi, vmode); done = at; }
+        if (msg.isNoteOn()) handleNoteOn (msg.getNoteNumber(), msg.getVelocity(), at);
+        else if (msg.isNoteOff()) handleNoteOff (msg.getNoteNumber());
         else if (msg.isSustainPedalOn()) sustainPedal = true;
         else if (msg.isSustainPedalOff())
         {
             sustainPedal = false;
             for (auto& v : voices) if (v.active() && v.sustained) { v.sustained = false; v.env.noteOff(); }
+            if (heldPhysicalNotes() == 0) cycEnv.release();
         }
-        else if (msg.isPitchWheel()) bend = (msg.getPitchWheelValue() - 8192) / 8192.0f * 2.0f;
-        else if (msg.isAllNotesOff() || msg.isAllSoundOff()) for (auto& v : voices) v.env.noteOff();
+        else if (msg.isPitchWheel()) bend = (float) (msg.getPitchWheelValue() - 8192) / 8192.0f * 2.0f;
+        else if (msg.isControllerOfType (1)) modWheel = (float) msg.getControllerValue() / 127.0f;
+        else if (msg.isChannelPressure()) aftertouch = (float) msg.getChannelPressureValue() / 127.0f;
+        else if (msg.isAftertouch()) aftertouch = (float) msg.getAfterTouchValue() / 127.0f;
+        else if (msg.isAllNotesOff()) handleAllNotesOff (false);
+        else if (msg.isAllSoundOff()) handleAllNotesOff (true);
     }
-    if (done < n) renderVoices (buffer, done, n - done);
+
+    if (arpOn)
+    {
+        Arpeggiator::Settings as;
+        as.mode = (ArpMode) juce::jlimit (0, 3, (int) std::round (pArpMode->load()));
+        as.rateIdx = juce::jlimit (0, 5, (int) std::round (pArpRate->load()));
+        as.octaves = juce::jlimit (1, 4, (int) std::round (pArpOct->load()));
+        as.gate01 = juce::jlimit (0.1f, 1.0f, pArpGate->load() / 100.0f);
+        as.spice01 = juce::jlimit (0.0f, 1.0f, pArpSpice->load() / 100.0f);
+        as.diceSeed = (uint32_t) juce::jlimit (0, 9999, (int) std::round (pArpDice->load()));
+        as.bpm = hostBpm.load();
+        arp.processBlock (n, as, arpEvents, arpEvCount);
+        uiArpStep.store (arp.currentStep(), std::memory_order_relaxed);
+    }
+
+    if (arpEvCount > 0)
+    {
+        for (int i = 0; i < arpEvCount; ++i)
+        {
+            const auto& ev = arpEvents[(size_t) i];
+            const int at = juce::jlimit (done, n, ev.sampleOffset);
+            if (at > done)
+            {
+                renderVoices (buffer, done, at - done, engine, modP1, modP2, modP3, modPitchSemi, glideSec, octaveSemi, vmode);
+                done = at;
+            }
+            if (ev.isNoteOn) startVoice (ev.note, ev.velocity, at, false);
+            else stopNote (ev.note);
+        }
+    }
+
+    if (done < n)
+        renderVoices (buffer, done, n - done, engine, modP1, modP2, modP3, modPitchSemi, glideSec, octaveSemi, vmode);
 
     // ---- fx ----
     juce::dsp::AudioBlock<float> block (buffer);
     juce::dsp::ProcessContextReplacing<float> ctx (block);
     hp.process (ctx);
-    cutoff.setTargetValue (juce::jmin (toneHz (*pTone), (float) (sr * 0.45)));
+
+    // MicroFreak 12 dB/oct SVF filter (LP / BP / HP + Resonance + Env Amt + Mod Matrix)
+    const auto ftype = (FilterType) juce::jlimit (0, 2, (int) std::round (pFType->load()));
+    if (ftype != lastFilterType)
     {
-        auto* d0 = buffer.getWritePointer (0); auto* d1 = buffer.getWritePointer (1);
+        lastFilterType = ftype;
+        if (ftype == FilterType::LP) lp.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
+        else if (ftype == FilterType::BP) lp.setType (juce::dsp::StateVariableTPTFilterType::bandpass);
+        else lp.setType (juce::dsp::StateVariableTPTFilterType::highpass);
+    }
+
+    const float baseCut = toneHz (*pTone);
+    const float envOct = (pFEnv->load() / 100.0f) * envPeak * 4.5f;
+    const float modOct = dest[4] * 5.0f;
+    const float targetCut = juce::jlimit (20.0f, (float) (sr * 0.45), baseCut * std::pow (2.0f, envOct + modOct));
+    cutoff.setTargetValue (targetCut);
+
+    const float resNorm = juce::jlimit (0.0f, 1.0f, pRes->load() / 100.0f + dest[5]);
+    const float targetQ = 0.707f + resNorm * resNorm * 8.3f;
+    resSmooth.setTargetValue (targetQ);
+    const bool applyDrive = targetQ > 2.2f;
+    {
+        auto* d0 = buffer.getWritePointer (0);
+        auto* d1 = buffer.getWritePointer (1);
         for (int s = 0; s < n; ++s)
         {
-            if ((s & 15) == 0) lp.setCutoffFrequency (cutoff.getNextValue()); else cutoff.getNextValue();
-            d0[s] = lp.processSample (0, d0[s]);
-            d1[s] = lp.processSample (1, d1[s]);
+            const float c = cutoff.getNextValue();
+            const float q = resSmooth.getNextValue();
+            if ((s & 15) == 0)
+            {
+                lp.setCutoffFrequency (c);
+                lp.setResonance (q);
+            }
+            float y0 = lp.processSample (0, d0[s]);
+            float y1 = lp.processSample (1, d1[s]);
+            if (applyDrive)
+            {
+                y0 = std::tanh (y0 * 1.15f) * 0.9f;
+                y1 = std::tanh (y1 * 1.15f) * 0.9f;
+            }
+            d0[s] = y0;
+            d1[s] = y1;
         }
     }
-    chorus.setMix (*pMotion / 100.0f * 0.7f);
-    chorus.process (ctx);
 
-    // echo: dotted eighth synced to host tempo, filtered feedback, slight stereo offset
+    // Chorus (smoothed mix + bypass when silent)
+    const float targetChorus = juce::jlimit (0.0f, 0.85f, (*pMotion / 100.0f + dest[6] * 0.5f) * 0.7f);
+    chorusMix.setTargetValue (targetChorus);
+    if (targetChorus > 1e-4f || chorusMix.getCurrentValue() > 1e-4f)
     {
-        echoWet.setTargetValue (*pEcho / 100.0f * 0.45f);
+        chorusMix.skip (n - 1);
+        chorus.setMix (chorusMix.getNextValue());
+        chorus.process (ctx);
+    }
+    else
+    {
+        chorusMix.skip (n);
+    }
+
+    // Echo: dotted eighth synced to host tempo with smoothed fractional delay taps
+    {
+        const float targetEcho = juce::jlimit (0.0f, 0.65f, (*pEcho / 100.0f + dest[6] * 0.4f) * 0.45f);
+        echoWet.setTargetValue (targetEcho);
         const double beat = 60.0 / juce::jlimit (40.0f, 240.0f, hostBpm.load());
-        const int dl = juce::jlimit (1, delayBuf.getNumSamples() - 1, (int) (beat * 0.75 * sr));
-        const int dr = juce::jlimit (1, delayBuf.getNumSamples() - 1, (int) (dl * 1.02));
+        const int N = delayBuf.getNumSamples();
+        const float dlTarget = (float) juce::jlimit (1, N - 2, (int) (beat * 0.75 * sr));
+        const float drTarget = (float) juce::jlimit (1, N - 2, (int) (dlTarget * 1.02f));
+        delaySampsL.setTargetValue (dlTarget);
+        delaySampsR.setTargetValue (drTarget);
         const float fb = 0.38f;
         const float a = std::exp (-2.0f * juce::MathConstants<float>::pi * 4200.0f / (float) sr);
-        const int N = delayBuf.getNumSamples();
-        auto* b0 = delayBuf.getWritePointer (0); auto* b1 = delayBuf.getWritePointer (1);
-        auto* d0 = buffer.getWritePointer (0); auto* d1 = buffer.getWritePointer (1);
+        auto* b0 = delayBuf.getWritePointer (0);
+        auto* b1 = delayBuf.getWritePointer (1);
+        auto* d0 = buffer.getWritePointer (0);
+        auto* d1 = buffer.getWritePointer (1);
+
+        auto readFrac = [N] (const float* buf, int writePos, float delayS) noexcept -> float
+        {
+            float rp = (float) writePos - delayS;
+            while (rp < 0.0f) rp += (float) N;
+            const int i0 = ((int) rp) % N;
+            const int i1 = (i0 + 1) % N;
+            const float f = rp - (float) ((int) rp);
+            return buf[i0] + f * (buf[i1] - buf[i0]);
+        };
+
         for (int s = 0; s < n; ++s)
         {
-            const float yl = b0[(delayWrite - dl + N) % N];
-            const float yr = b1[(delayWrite - dr + N) % N];
+            const float dl = delaySampsL.getNextValue();
+            const float dr = delaySampsR.getNextValue();
+            const float yl = readFrac (b0, delayWrite, dl);
+            const float yr = readFrac (b1, delayWrite, dr);
             fbState[0] = yl + a * (fbState[0] - yl);
             fbState[1] = yr + a * (fbState[1] - yr);
             b0[delayWrite] = d0[s] + fbState[0] * fb;
@@ -549,26 +1370,44 @@ void SojuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             delayWrite = (delayWrite + 1) % N;
         }
     }
+
+    // Reverb (only update params on change; bypass when space is 0 and tail finished)
     {
-        juce::dsp::Reverb::Parameters rp;
-        const float sp = *pSpace / 100.0f;
-        rp.roomSize = 0.55f + 0.38f * sp;
-        rp.damping = 0.45f;
-        rp.wetLevel = 0.36f * sp;
-        rp.dryLevel = 1.0f;
-        rp.width = 1.0f;
-        reverb.setParameters (rp);
-        reverb.process (ctx);
+        const float sp = juce::jlimit (0.0f, 1.0f, *pSpace / 100.0f + dest[6] * 0.5f);
+        if (std::abs (sp - lastSpaceParam) > 1e-4f)
+        {
+            lastSpaceParam = sp;
+            juce::dsp::Reverb::Parameters rp;
+            rp.roomSize = 0.55f + 0.38f * sp;
+            rp.damping = 0.45f;
+            rp.wetLevel = 0.36f * sp;
+            rp.dryLevel = 1.0f;
+            rp.width = 1.0f;
+            reverb.setParameters (rp);
+        }
+        if (sp > 1e-4f)
+        {
+            reverbTailSamples = (int) (sr * 3.0);
+            reverb.process (ctx);
+        }
+        else if (reverbTailSamples > 0)
+        {
+            reverbTailSamples = juce::jmax (0, reverbTailSamples - n);
+            reverb.process (ctx);
+        }
     }
+
     buffer.applyGain (juce::Decibels::decibelsToGain (pVolume->load()));
     // gentle soft clip above about -2 dBFS so dense chords never hard-clip
-    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+    for (int ch = 0; ch < 2; ++ch)
     {
         auto* d = buffer.getWritePointer (ch);
         for (int s = 0; s < n; ++s)
         {
-            const float x = d[s], ax = std::abs (x);
-            if (ax > 0.8f)
+            const float x = d[s];
+            const float ax = std::abs (x);
+            if (! std::isfinite (x)) d[s] = 0.0f;
+            else if (ax > 0.8f)
                 d[s] = std::copysign (0.8f + 0.2f * std::tanh ((ax - 0.8f) / 0.2f), x);
         }
     }
@@ -584,14 +1423,8 @@ void SojuProcessor::getStateInformation (juce::MemoryBlock& dest)
     copyXmlToBinary (*xml, dest);
 }
 
-void SojuProcessor::setStateInformation (const void* data, int size)
+void SojuProcessor::selectPackByName (const juce::String& packName, int patch)
 {
-    std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, size));
-    if (xml == nullptr || ! xml->hasTagName (params.state.getType()))
-        return;
-    params.replaceState (juce::ValueTree::fromXml (*xml));
-    const auto packName = xml->getStringAttribute ("pack");
-    const int patch = xml->getIntAttribute ("patch", 0);
     rescanPacks();
     for (int i = 0; i < (int) packs.size(); ++i)
         if (packs[(size_t) i].getFileName() == packName)
@@ -599,6 +1432,35 @@ void SojuProcessor::setStateInformation (const void* data, int size)
             selectPack (i, patch, false);
             return;
         }
+}
+
+void SojuProcessor::setStateInformation (const void* data, int size)
+{
+    std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, size));
+    if (xml == nullptr || ! xml->hasTagName (params.state.getType()))
+        return;
+    // Prevent any pending constructor load from overwriting restored parameter values
+    applyDefaultsOnLoad = false;
+    params.replaceState (juce::ValueTree::fromXml (*xml));
+    const auto packName = xml->getStringAttribute ("pack");
+    const int patch = xml->getIntAttribute ("patch", 0);
+    if (packName.isEmpty())
+        return;
+
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    if (mm == nullptr || mm->isThisTheMessageThread())
+    {
+        selectPackByName (packName, patch);
+    }
+    else
+    {
+        auto alive = aliveFlag;
+        juce::MessageManager::callAsync ([this, alive, packName, patch]
+        {
+            if (alive->load (std::memory_order_acquire))
+                selectPackByName (packName, patch);
+        });
+    }
 }
 
 juce::AudioProcessorEditor* SojuProcessor::createEditor() { return new SojuEditor (*this); }
