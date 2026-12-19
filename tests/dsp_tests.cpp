@@ -144,6 +144,114 @@ static Stats renderNotes (soju::SojuProcessor& p, const std::vector<int>& notes,
     st.rms = totalSamples > 0 ? (float) std::sqrt (sumSq / (double) totalSamples) : 0.0f;
     return st;
 }
+
+// ---- tempo-sync test helpers -------------------------------------------------
+enum class LoopKind { Tone, Clicks, BarClick };
+
+// A 4-beat loop recorded at 120 BPM (2 s at 44.1 kHz). Tone: a steady harmonic tone whose
+// period divides the loop exactly, so the loop itself is seamless. Clicks: a noise burst on
+// every 16th. BarClick: one burst on the downbeat only.
+static std::shared_ptr<soju::Patch> makeTempoLoop (LoopKind kind, bool sliced, bool oneshot = false)
+{
+    const int n = 88200, step = n / 16;
+    auto patch = std::make_shared<soju::Patch>();
+    patch->name = "Test Loop";
+    patch->gain = 0.4f;
+    patch->velocity = 0.0f;
+    patch->oneshot = oneshot;
+    patch->hasLoops = true;
+    soju::Zone z;
+    z.sampleRate = kSR; z.root = 60; z.lo = 0; z.hi = 127; z.fixed = true;
+    z.bpm = 120.0f; z.beats = 4.0f;
+    z.data.setSize (2, n);
+    z.data.clear();
+    if (kind == LoopKind::Tone)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = 2.0 * juce::MathConstants<double>::pi * 110.0 * (double) i / kSR;
+            const float x = (float) (0.40 * std::sin (t) + 0.18 * std::sin (2.0 * t + 0.7) + 0.10 * std::sin (3.0 * t + 1.9));
+            z.data.setSample (0, i, x); z.data.setSample (1, i, x);
+        }
+    }
+    else
+    {
+        uint32_t rng = 12345u;
+        const int hits = kind == LoopKind::Clicks ? 16 : 1;
+        for (int k = 0; k < hits; ++k)
+            for (int i = 0; i < 2205; ++i)
+            {
+                rng = rng * 1664525u + 1013904223u;
+                const float nz = (float) ((rng >> 8) & 0xffff) / 32768.0f - 1.0f;
+                const float x = 0.7f * nz * std::exp (-(float) i / 350.0f);
+                z.data.setSample (0, k * step + i, x); z.data.setSample (1, k * step + i, x);
+            }
+    }
+    z.loopStart = 0; z.loopEnd = n - 1;
+    if (sliced)
+        for (int k = 0; k < (kind == LoopKind::Tone ? 8 : 16); ++k)
+            z.slices.push_back (k * (kind == LoopKind::Tone ? 2 * step : step));
+    patch->zones.push_back (std::move (z));
+    patch->buildKeymap();
+    return patch;
+}
+
+// Hold one note for `seconds` (note-off at `offAt` seconds if >= 0); hostBpm <= 0 renders with no host tempo.
+static std::vector<float> renderLoop (std::shared_ptr<soju::Patch> patch, double hostBpm, double seconds, double offAt = -1.0,
+                                      double bpmAfterOneSecond = 0.0)
+{
+    soju::SojuProcessor p;
+    p.prepareToPlay (kSR, kBlk);
+    p.setActivePatchForTests (patch);
+    for (auto* id : { "attack", "motion", "space", "echo" }) setParam (p, id, 0.0f);
+    setParam (p, "release", 10.0f);
+    TestHead head;
+    head.bpm = hostBpm;
+    if (hostBpm > 0) p.setPlayHead (&head);
+    juce::AudioBuffer<float> blk (2, kBlk);
+    { juce::MidiBuffer m; p.processBlock (blk, m); }   // settle parameter smoothing before the note
+    std::vector<float> out;
+    const int total = (int) (seconds * kSR), off = offAt >= 0 ? (int) (offAt * kSR) : -1;
+    for (int pos = 0; pos < total; pos += kBlk)
+    {
+        juce::MidiBuffer m;
+        if (pos == 0) m.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+        if (bpmAfterOneSecond > 0 && pos >= 44100) head.bpm = bpmAfterOneSecond;
+        if (off >= pos && off < pos + kBlk) m.addEvent (juce::MidiMessage::noteOff (1, 60), off - pos);
+        p.processBlock (blk, m);
+        head.ppq += (double) kBlk / kSR * head.bpm / 60.0;
+        for (int i = 0; i < kBlk; ++i) out.push_back (blk.getSample (0, i));
+    }
+    return out;
+}
+
+static float rmsOf (const std::vector<float>& x, int a, int b)
+{
+    double acc = 0; a = std::max (0, a); b = std::min ((int) x.size(), b);
+    for (int i = a; i < b; ++i) acc += (double) x[(size_t) i] * x[(size_t) i];
+    return b > a ? (float) std::sqrt (acc / (b - a)) : 0.0f;
+}
+
+static float maxStepOf (const std::vector<float>& x, int a, int b)
+{
+    float m = 0; b = std::min ((int) x.size(), b);
+    for (int i = std::max (1, a); i < b; ++i) m = std::max (m, std::abs (x[(size_t) i] - x[(size_t) i - 1]));
+    return m;
+}
+
+// Sample positions where a burst starts: level crosses 30% of the peak after 20 ms of quiet.
+static std::vector<int> hitsOf (const std::vector<float>& x)
+{
+    float pk = 0; for (float v : x) pk = std::max (pk, std::abs (v));
+    std::vector<int> out; int last = -100000;
+    for (int i = 0; i < (int) x.size(); ++i)
+        if (std::abs (x[(size_t) i]) > 0.3f * pk)
+        {
+            if (i - last > 882) out.push_back (i);
+            last = i;
+        }
+    return out;
+}
 } // namespace
 
 int main()
@@ -941,6 +1049,110 @@ int main()
         }
         check (peak > 0.79f && peak < 0.80001f, "Dense chord retains headroom after master gain");
         check (balanceError < 0.0001f, "Output limiter preserves stereo balance");
+    }
+
+
+    // ---- Tempo sync ----
+    std::printf ("Tempo sync\n");
+    static constexpr double kRatios[] = { 0.5, 0.75, 0.9, 1.1, 1.5, 2.0 };
+
+    // Host tempo equal to the loop's own tempo must be a no-op.
+    for (bool sliced : { true, false })
+    {
+        const auto ref = renderLoop (makeTempoLoop (LoopKind::Tone, sliced), 0.0, 5.0);
+        const auto out = renderLoop (makeTempoLoop (LoopKind::Tone, sliced), 120.0, 5.0);
+        double err = 0, sig = 0;
+        for (size_t i = 4410; i < ref.size(); ++i) { const double d = out[i] - ref[i]; err += d * d; sig += (double) ref[i] * ref[i]; }
+        const double db = 10.0 * std::log10 ((err + 1e-20) / (sig + 1e-20));
+        std::printf ("    unity residual (%s): %.1f dB\n", sliced ? "sliced" : "unsliced", db);
+        check (db < -60.0, sliced ? "Sliced loop at its own tempo nulls against the unsynced loop"
+                                  : "Unsliced loop at its own tempo nulls against the unsynced loop");
+    }
+
+    // A steady tone must come out without clicks (both paths) and without level flutter (unsliced path).
+    for (bool sliced : { true, false })
+    {
+        const auto ref = renderLoop (makeTempoLoop (LoopKind::Tone, sliced), 0.0, 4.0);
+        const float refStep = maxStepOf (ref, 8820, 160000), refRms = rmsOf (ref, 8820, 160000);
+        float worstStep = 0, lo = 10, hi = 0;
+        for (double q : kRatios)
+        {
+            const auto out = renderLoop (makeTempoLoop (LoopKind::Tone, sliced), 120.0 * q, 4.0);
+            worstStep = std::max (worstStep, maxStepOf (out, 8820, 160000) / refStep);
+            for (int a = 8820; a + 802 < 160000; a += 401)
+            {
+                const float r = rmsOf (out, a, a + 802) / refRms;
+                lo = std::min (lo, r); hi = std::max (hi, r);
+            }
+        }
+        std::printf ("    tone (%s): worst step x%.2f, level %.2f..%.2f\n", sliced ? "sliced" : "unsliced", worstStep, lo, hi);
+        check (worstStep < 2.5f, sliced ? "Sliced tone stretches without clicks" : "Unsliced tone stretches without clicks");
+        if (! sliced)
+            check (lo > 0.891f && hi < 1.122f, "Unsliced tone holds its level within 1 dB at 0.5x to 2x");
+    }
+
+    // The host tempo moving away from the loop's own tempo mid-note must not click.
+    for (bool sliced : { true, false })
+    {
+        const auto ref = renderLoop (makeTempoLoop (LoopKind::Tone, sliced), 0.0, 3.0);
+        const auto out = renderLoop (makeTempoLoop (LoopKind::Tone, sliced), 120.0, 3.0, -1.0, 104.0);
+        const float ratio = maxStepOf (out, 8820, 130000) / maxStepOf (ref, 8820, 130000);
+        check (ratio < 2.5f && rmsOf (out, 88200, 130000) > 0.5f * rmsOf (ref, 88200, 130000),
+               sliced ? "Sliced loop follows a tempo change mid-note without clicks"
+                      : "Unsliced loop follows a tempo change mid-note without clicks");
+    }
+
+    // Every hit of a sliced 16th-note loop lands within 1 ms of the host grid.
+    {
+        double worstMs = 0; bool counts = true;
+        for (double q : kRatios)
+        {
+            const auto out = renderLoop (makeTempoLoop (LoopKind::Clicks, true), 120.0 * q, 4.0);
+            const auto hits = hitsOf (out);
+            const double grid = 5512.5 / q;
+            const int expected = (int) ((out.size() - 2205) / grid) + 1;
+            if (std::abs ((int) hits.size() - expected) > 1) counts = false;
+            for (int h : hits)
+            {
+                const double k = std::round (h / grid);
+                worstMs = std::max (worstMs, std::abs (h - k * grid) / kSR * 1000.0);
+            }
+        }
+        std::printf ("    click timing: worst %.2f ms\n", worstMs);
+        check (counts && worstMs < 1.0, "Sliced hits stay within 1 ms of the host grid at 0.5x to 2x");
+    }
+
+    // An unsliced synced loop starts at full level.
+    {
+        const auto ref = renderLoop (makeTempoLoop (LoopKind::Tone, false), 0.0, 0.5);
+        const auto out = renderLoop (makeTempoLoop (LoopKind::Tone, false), 96.0, 0.5);
+        const float d = 20.0f * std::log10 ((rmsOf (out, kBlk, kBlk + 220) + 1e-9f) / (rmsOf (ref, kBlk, kBlk + 220) + 1e-9f));
+        std::printf ("    first 5 ms: %+.1f dB\n", d);
+        check (std::abs (d) < 1.0f, "Unsliced synced loop starts at full level");
+    }
+
+    // The loop keeps to the bar line over 16 bars.
+    for (bool sliced : { true, false })
+    {
+        const double host = 97.0, bar = 4.0 * 60.0 / host * kSR;
+        const auto out = renderLoop (makeTempoLoop (LoopKind::BarClick, sliced), host, 16.5 * 4.0 * 60.0 / host);
+        const auto hits = hitsOf (out);
+        double worstMs = 0;
+        for (size_t i = 0; i < hits.size(); ++i)
+            worstMs = std::max (worstMs, std::abs (hits[i] - (double) i * bar) / kSR * 1000.0);
+        std::printf ("    bar line (%s): %d bars, worst %.2f ms\n", sliced ? "sliced" : "unsliced", (int) hits.size(), worstMs);
+        check (hits.size() == 17 && worstMs < (sliced ? 1.0 : 12.0),
+               sliced ? "Sliced loop stays within 1 ms of the bar line over 16 bars"
+                      : "Unsliced loop stays within 12 ms of the bar line over 16 bars");
+    }
+
+    // A looped zone in a one-shot patch stops when the key is released.
+    for (double host : { 0.0, 100.0 })
+    {
+        const auto out = renderLoop (makeTempoLoop (LoopKind::Tone, true, true), host, 3.0, 1.0);
+        check (rmsOf (out, 44100 * 2, 44100 * 3) < 1e-4f,
+               host > 0 ? "Synced looped zone in a one-shot patch stops on note-off"
+                        : "Looped zone in a one-shot patch stops on note-off");
     }
 
     std::printf ("\nResult: %d passed, %d failed\n", gPasses, gFails);
